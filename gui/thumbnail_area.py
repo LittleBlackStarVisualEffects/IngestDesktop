@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QToolTip
 import math
 from PySide6.QtGui import QBitmap, QRegion
 from PySide6.QtCore import QPoint
+from gui import theme
 from utils import generate_thumbnail_image
 from gui.canvas.widgets import ColorButton, BackdropDialog, NoteToolbar, DrawToolbar, SequenceRenameDialog, ArrangeDialog  # noqa: F401 (re-exported)
 from gui.canvas.thumbnail_item import ThumbnailItem, ThumbnailWorkerSignals, ThumbnailWorker  # noqa: F401 (re-exported)
@@ -208,7 +209,7 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         self.scene.show_frames = True
         self.scene.selectionChanged.connect(self._on_scene_selection_changed)
         self.scene.changed.connect(lambda rects: self.update_video_overlay_geometry())
-        self.view.setBackgroundBrush(QColor("#1e1e1e"))
+        self.view.setBackgroundBrush(QColor(theme.CANVAS))
         self.view.setDragMode(QGraphicsView.RubberBandDrag)
         self.view.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.view.setResizeAnchor(QGraphicsView.NoAnchor)

@@ -107,7 +107,7 @@
         "clip_file_counter": 3
     },
     "GUI": {
-        "default_columns": 8,
+        "default_columns": 18,
         "default_text_size": 35,
         "default_thumb_size": 9539,
         "label_allowed_chars": "^[a-zA-Z_-0-9]$",

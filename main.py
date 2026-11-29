@@ -16,16 +16,15 @@ def main():
     app = QApplication(sys.argv)
 
     # Tooltips on every control, shown after a 2 s rest so they don't get in the way
-    # (set before the style sheet, which wraps the app style)
-    from gui import tooltips
-    app.setStyle(tooltips.TooltipDelayStyle())
+    # (set before the style sheet, which wraps the app style).
+    # Fusion underneath: it draws every control from the palette, so the look is the
+    # same on every machine and nothing falls back to light native widgets.
+    from gui import tooltips, theme
+    app.setStyle(tooltips.TooltipDelayStyle("Fusion"))
     tooltips.install_all()
-    
-    # Apply global style
-    style_path = resource_path(os.path.join("gui", "style.qss"))
-    if os.path.exists(style_path):
-        with open(style_path, "r", encoding="utf-8") as f:
-            app.setStyleSheet(f.read())
+
+    # Colours (tinylib palette) and the style sheet with its icons - gui/theme.py
+    theme.apply(app)
 
     window = MainWindow()
     window.show()

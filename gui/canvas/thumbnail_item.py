@@ -305,7 +305,7 @@ class ThumbnailItem(QGraphicsObject):
             painter.setRenderHint(QPainter.Antialiasing)
             is_hovered_handle = getattr(self, "_hovered_handle", False)
             if is_hovered_handle:
-                color = QColor("#2196f3")
+                color = QColor("#ffa02f")
             elif self.isSelected():
                 color = QColor("#ffffff")
             else:

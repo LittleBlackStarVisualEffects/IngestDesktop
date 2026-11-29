@@ -24,7 +24,7 @@ class TopBar(QWidget):
         self.path_display = QLineEdit()
         self.path_display.setReadOnly(True)
         self.path_display.setPlaceholderText("No source folder selected")
-        self.path_display.setStyleSheet("background-color: #1e1e1e; border: 1px solid #333333;")
+        self.path_display.setStyleSheet("background-color: #242424; border: 1px solid #4a4a4a;")
         
         # Recursive Checkbox
         self.chk_recursive = QCheckBox("Recursive")

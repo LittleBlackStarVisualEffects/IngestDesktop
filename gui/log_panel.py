@@ -22,7 +22,7 @@ class _Grip(QFrame):
         super().__init__(parent)
         self.setFixedHeight(6)
         self.setCursor(Qt.SizeVerCursor)
-        self.setStyleSheet("QFrame { background-color: #333333; } QFrame:hover { background-color: #ff9800; }")
+        self.setStyleSheet("QFrame { background-color: #1c1c1c; } QFrame:hover { background-color: #ffa02f; }")
         self.setToolTip("Drag to resize the log")
         self._last_y = None
 

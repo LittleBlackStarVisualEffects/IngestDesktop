@@ -207,7 +207,7 @@ class HelpOverlay(QWidget):
         
         self.box = QWidget()
         self.box.setFixedWidth(750)
-        self.box.setStyleSheet("background-color: #191919; border: 1px solid #505050; border-radius: 4px;")
+        self.box.setStyleSheet("background-color: #242424; border: 1px solid #4a4a4a; border-radius: 4px;")
         self.center_layout.addWidget(self.box, 0, Qt.AlignCenter)
         
         self.box_layout = QVBoxLayout(self.box)
@@ -218,7 +218,7 @@ class HelpOverlay(QWidget):
         self.header = QLabel(" INGESTDESKTOP USER GUIDE")
         self.header.setFixedHeight(60)
         self.header.setStyleSheet("""
-            background-color: #282828; 
+            background-color: #323232; 
             color: white; 
             font-weight: bold; 
             font-size: 14px; 

@@ -294,7 +294,7 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.log_console.verbosity_changed.connect(lambda v: (self.config.__setitem__("log_verbosity", v), self.save_config()))
         self.log_console.console.setStyleSheet("""
             QPlainTextEdit {
-                background-color: #0c0c0c; 
+                background-color: #1c1c1c; 
                 color: #cccccc; 
                 font-family: Consolas, monospace; 
                 font-size: 27px;

@@ -10,6 +10,7 @@ entry_point = "main.py"
 # For PyInstaller CLI it's 'source;destination' on Windows
 data_files = [
     ("gui/style.qss", "gui"),
+    ("gui/icons", "gui/icons"),
 ]
 
 # Build arguments

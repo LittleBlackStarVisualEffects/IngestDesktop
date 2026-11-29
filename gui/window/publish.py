@@ -812,7 +812,7 @@ class PublishMixin:
         msg.setWindowTitle("AYON Ingest Check Summary")
         msg.setStyleSheet("""
             QMessageBox {
-                background-color: #1e1e1e;
+                background-color: #323232;
                 color: #e0e0e0;
             }
             QLabel {
@@ -821,15 +821,15 @@ class PublishMixin:
                 font-size: 14px;
             }
             QPushButton {
-                background-color: #333333;
+                background-color: #4e4e4e;
                 color: #e0e0e0;
-                border: 1px solid #555555;
+                border: 1px solid #1e1e1e;
                 padding: 5px 15px;
                 border-radius: 4px;
                 min-width: 80px;
             }
             QPushButton:hover {
-                background-color: #444444;
+                border: 1px solid #ffa02f;
             }
         """)
         

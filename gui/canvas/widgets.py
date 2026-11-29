@@ -184,8 +184,8 @@ class NoteToolbar(QFrame):
         self.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint)
         self.setStyleSheet("""
             #NoteToolbar {
-                background-color: #1e1e1e;
-                border: 1px solid #444444;
+                background-color: #242424;
+                border: 1px solid #4a4a4a;
                 border-radius: 8px;
             }
             QPushButton {
@@ -199,7 +199,7 @@ class NoteToolbar(QFrame):
                 border-radius: 4px;
             }
             QPushButton:hover {
-                background-color: #3d3d3d;
+                background-color: #4e4e4e;
             }
             QPushButton#CloseBtn:hover {
                 background-color: #c62828;
@@ -251,7 +251,7 @@ class NoteToolbar(QFrame):
         from gui.canvas.scene_items import NOTE_DEFAULT_FONT_PT
         self.spin_size.setValue(NOTE_DEFAULT_FONT_PT)
         self.spin_size.setFixedWidth(65)
-        self.spin_size.setStyleSheet("background: #2b2b2b; color: white; border: 1px solid #444444; font-size: 14px;")
+        self.spin_size.setStyleSheet("background: #5d5d5d; color: white; border: 1px solid #444444; font-size: 14px;")
         
         sep2 = QLabel("|")
         
@@ -379,8 +379,8 @@ class DrawToolbar(QFrame):
         self.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint)
         self.setStyleSheet("""
             #DrawToolbar {
-                background-color: #1e1e1e;
-                border: 1px solid #444444;
+                background-color: #242424;
+                border: 1px solid #4a4a4a;
                 border-radius: 8px;
             }
             QPushButton {
@@ -394,10 +394,10 @@ class DrawToolbar(QFrame):
                 border-radius: 4px;
             }
             QPushButton:hover {
-                background-color: #3d3d3d;
+                background-color: #4e4e4e;
             }
             QPushButton:checked {
-                background-color: #555555;
+                background-color: #885a20;
                 color: white;
             }
             QPushButton#CloseBtn:hover {
@@ -416,7 +416,7 @@ class DrawToolbar(QFrame):
                 padding-right: 2px;
             }
             QComboBox {
-                background-color: #2b2b2b;
+                background-color: #4e4e4e;
                 border: 1px solid #444444;
                 border-radius: 4px;
                 color: #e0e0e0;

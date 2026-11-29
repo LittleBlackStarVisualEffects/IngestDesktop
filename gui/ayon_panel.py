@@ -130,10 +130,10 @@ class TaskStatusDialog(QDialog):
         self.list_widget.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list_widget.setStyleSheet("""
             QListWidget {
-                border: 1px solid #444;
+                border: 1px solid #4a4a4a;
                 border-radius: 4px;
-                background-color: #1e1e1e;
-                color: #ffffff;
+                background-color: #262626;
+                color: #b1b1b1;
                 padding: 4px;
                 font-size: 12px;
             }
@@ -143,11 +143,11 @@ class TaskStatusDialog(QDialog):
                 margin-bottom: 2px;
             }
             QListWidget::item:hover {
-                background-color: #2a2d32;
+                background-color: #3a3a3a;
             }
             QListWidget::item:selected {
-                background-color: #0d5cad;
-                color: #ffffff;
+                background-color: #ffa02f;
+                color: #202020;
                 font-weight: bold;
             }
         """)

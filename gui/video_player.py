@@ -109,7 +109,7 @@ class VideoPlayerPanel(QWidget):
                 background-color: rgba(255, 255, 255, 0.15);
             }
             QPushButton#SystemPlayButton {
-                background-color: #007acc;
+                background-color: #d7801a;
                 color: white;
                 border: none;
                 font-size: 13px;
@@ -118,10 +118,10 @@ class VideoPlayerPanel(QWidget):
                 border-radius: 4px;
             }
             QPushButton#SystemPlayButton:hover {
-                background-color: #0098ff;
+                background-color: #ffa02f;
             }
             QPushButton#SystemPlayButton:pressed {
-                background-color: #005999;
+                background-color: #885a20;
             }
             QSlider::groove:horizontal {
                 border: none;
@@ -130,7 +130,7 @@ class VideoPlayerPanel(QWidget):
                 border-radius: 3px;
             }
             QSlider::sub-page:horizontal {
-                background: #007acc;
+                background: #d7801a;
                 border-radius: 3px;
             }
             QSlider::handle:horizontal {
@@ -142,8 +142,7 @@ class VideoPlayerPanel(QWidget):
                 border-radius: 7px;
             }
             QSlider::handle:horizontal:hover {
-                background: #0098ff;
-                transform: scale(1.2);
+                background: #ffa02f;
             }
             QLabel#TimeLabel {
                 color: #aaaaaa;
@@ -309,7 +308,7 @@ class VideoPlayerPanel(QWidget):
         layout.setSpacing(15)
         
         icon_lbl = QLabel("🎥")
-        icon_lbl.setStyleSheet("font-size: 54px; color: #007acc;")
+        icon_lbl.setStyleSheet("font-size: 54px; color: #d7801a;")
         icon_lbl.setAlignment(Qt.AlignCenter)
         layout.addWidget(icon_lbl)
         
@@ -499,7 +498,7 @@ class VideoPlayerOverlay(QWidget):
                 padding: 4px;
             }
             QPushButton#MuteOverlayButton:hover {
-                background-color: rgba(0, 122, 204, 200);
+                background-color: rgba(215, 128, 26, 200);
             }
         """)
         
