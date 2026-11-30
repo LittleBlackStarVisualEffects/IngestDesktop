@@ -54,3 +54,6 @@ _claude/
 # Local setup and test footage (not part of the repo)
 /_SETUP/
 /_TESTFOOTAGE/
+
+# Generated thumbnails (the app writes them next to scanned footage)
+_thumbs/
