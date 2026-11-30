@@ -22,6 +22,7 @@ class TestAyonItemInfoTooltip(unittest.TestCase):
 
         model = ImageTableModel()
         model._items = [item]
+        model.item_info_tooltip = True  # Preferences > GUI > Item Info Tooltip (off by default)
         thumb = ThumbnailItem(item)
 
         thumb.update_tooltip(templates, model)

@@ -155,6 +155,26 @@ class CanvasVideoMixin:
             self.active_players.clear()
             return
             
+        # Hover to play (Stop / Selected): the item the mouse rests on plays like a selected
+        # one; the overlay lets the mouse through so moving off the item ends it
+        hover = getattr(self, "_hover_thumb", None)
+        if hover is not None and (not hover.isVisible() or hover.scene() is not self.scene):
+            hover = self._hover_thumb = None
+        if hover is not None and self.player_mode in ("stop", "selected"):
+            for player in list(self.active_players.values()):
+                player.clear_video()
+                player.deleteLater()
+            self.active_players.clear()
+            video_path = self.find_media_path(hover.data) if self.model else None
+            if video_path and os.path.exists(video_path):
+                image_rect_scene = hover.mapToScene(hover.get_image_rect()).boundingRect()
+                self.video_player.set_pass_through(True)
+                self.video_player.setGeometry(self.view.mapFromScene(image_rect_scene).boundingRect())
+                self.video_player.load_video(video_path, hover.data.filename)
+                return
+        if getattr(self.video_player, "pass_through", False):
+            self.video_player.set_pass_through(False)  # back to the normal selected-item player
+
         # 1. Stop Mode
         if self.player_mode == "stop":
             self.video_player.clear_video()

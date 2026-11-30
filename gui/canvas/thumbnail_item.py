@@ -20,6 +20,16 @@ from utils import generate_thumbnail_image
 # Largest item size reachable by dragging the resize corner (was 1500)
 MAX_ITEM_SIZE = 20000
 
+# "Info" toggle: the Item Info text is drawn to the right of the image, in a column
+# as wide as INFO_RATIO x the item size (so it scales with the item like the image).
+INFO_RATIO = 1.0
+INFO_GAP = 8
+
+
+def info_width(size):
+    """Extra width an item takes when the Info text is shown."""
+    return size * INFO_RATIO + INFO_GAP
+
 
 class ThumbnailItem(QGraphicsObject):
     def __init__(self, item_data):
@@ -39,33 +49,36 @@ class ThumbnailItem(QGraphicsObject):
         self.cached_label = ""
         self.setCacheMode(QGraphicsItem.NoCache)
         self.tooltip_templates = {}
+        self.info_text = ""
 
+    def _info_on(self):
+        sc = self.scene()
+        return bool(sc is not None and getattr(sc, "show_info", False))
+
+    def _info_w(self):
+        return info_width(self.size) if self._info_on() else 0.0
 
     def update_tooltip(self, templates, model):
         self.tooltip_templates = templates
         if not model:
             return
             
-        template = getattr(model, "tooltip_template", "")
-        
-        if not template and templates:
-            cat = getattr(self.data, "category", "").lower()
-            key = "other"
-            if getattr(self.data, "is_ayon_item", False) or cat == "ayon":
-                key = "ayon"
-            elif "sequence" in cat: key = "sequences"
-            elif "still" in cat: key = "stills"
-            elif "video" in cat: key = "videos"
-            template = templates.get(f"item_info_{key}", "")
-            
+        from logic.item_context import item_info_key
+        template = (templates or {}).get(item_info_key(self.data), "")
+
         if template:
             if hasattr(model, "expand_tokens"):
                 expanded = model.expand_tokens(template, self.data)
             else:
                 expanded = model._expand_string(template, self.data, use_global_camel=False)
-            self.setToolTip(expanded)
+            # the tooltip only when Preferences > GUI > Item Info Tooltip is on; the Info text always
+            self.setToolTip(expanded if getattr(model, "item_info_tooltip", False) else "")
+            self.info_text = expanded
         else:
             self.setToolTip("")
+            self.info_text = ""
+        if self._info_on():
+            self.update()
 
 
     def _get_aspect_ratio(self):
@@ -111,7 +124,36 @@ class ThumbnailItem(QGraphicsObject):
             line_height = font_size * 1.5
             label_area = line_height * 3.5 + 10
             
-        return QRectF(0, 0, self.size + 20, thumb_h + 20 + label_area)
+        return QRectF(0, 0, self.size + 20 + self._info_w(), thumb_h + 20 + label_area)
+
+    def _paint_info(self, painter, thumb_rect, scale=1.0):
+        """Item Info text in a column right of the image, aligned to the image's
+        top / center / bottom (Preferences > GUI > Item Info Placement)."""
+        painter.save()
+        font = QFont(painter.font())
+        font.setPointSizeF(max(1.0, getattr(self, "font_size", 10) * scale))
+        painter.setFont(font)
+        painter.setPen(QColor("#e0e0e0"))
+        # gap from the image: about 1.5 characters of the current font, so it stays
+        # visible at any zoom (the text grows when zoomed out, like the label)
+        gap = QFontMetrics(font).averageCharWidth() * 1.5
+        x = thumb_rect.right() + 4 + gap
+        right = self.size + 20 + self._info_w()
+        box = QRectF(x, thumb_rect.top(), max(1.0, right - x), thumb_rect.height())
+        opt = QTextOption()
+        opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        needed = painter.boundingRect(QRectF(0, 0, box.width(), 1e6), self.info_text, opt).height()
+        h = min(needed, box.height())
+        align = str(getattr(self.scene(), "info_align", "Top")).lower()
+        if align == "center":
+            top = box.top() + (box.height() - h) / 2
+        elif align == "bottom":
+            top = box.bottom() - h
+        else:
+            top = box.top()
+        painter.setClipRect(QRectF(box.left(), top, box.width(), h))
+        painter.drawText(QRectF(box.left(), top, box.width(), needed), self.info_text, opt)
+        painter.restore()
 
     def get_image_rect(self):
         """Get the QRectF of the drawn thumbnail image in item coordinates."""
@@ -124,7 +166,7 @@ class ThumbnailItem(QGraphicsObject):
 
         br = self.boundingRect()
         full_h = br.height() - label_area - 10
-        rect = QRectF(5, 5, br.width() - 10, full_h)
+        rect = QRectF(5, 5, br.width() - 10 - self._info_w(), full_h)
         
         pixmap = self.data.thumbnail
         if pixmap:
@@ -167,7 +209,7 @@ class ThumbnailItem(QGraphicsObject):
 
         br = self.boundingRect()
         full_h = br.height() - label_area - 10
-        rect = QRectF(5, 5, br.width() - 10, full_h)
+        rect = QRectF(5, 5, br.width() - 10 - self._info_w(), full_h)
         
         if pixmap:
             scaled = pixmap.size()
@@ -258,7 +300,7 @@ class ThumbnailItem(QGraphicsObject):
             label_height = line_height * 3.5 
             
             label_w = self.size
-            label_x = (self.boundingRect().width() - label_w) / 2
+            label_x = 10
             label_rect = QRectF(label_x, thumb_rect.bottom() + 5, label_w, label_height)
             
             if not self.cached_label:
@@ -274,6 +316,12 @@ class ThumbnailItem(QGraphicsObject):
             t_opt = QTextOption(Qt.AlignLeft | Qt.AlignTop)
             t_opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
             painter.drawText(label_rect, self.cached_label, t_opt)
+
+        # 4b. Item Info text right of the image ("Info" toggle); not when zoomed far out
+        if self._info_on() and self.info_text:
+            # same size and zoom rule as the label text
+            info_scale = min(1.0 / (lod ** 0.6), 5.0) if lod < 0.9 else 1.0
+            self._paint_info(painter, thumb_rect, info_scale)
 
         # Draw Ingest Check status triangle in top-left corner
         ingest_status = getattr(self.data, "ingest_status", "unknown")
@@ -342,7 +390,7 @@ class ThumbnailItem(QGraphicsObject):
 
     def get_label_top(self):
         # Calculate the top of the label area (matches paint logic)
-        rect = QRectF(5, 5, self.boundingRect().width() - 10, self.size + 10)
+        rect = QRectF(5, 5, self.size + 10, self.size + 10)
         pixmap = self.data.thumbnail
         if pixmap:
             scaled = pixmap.size()

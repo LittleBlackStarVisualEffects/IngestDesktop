@@ -35,6 +35,11 @@ def _run(points, dt=0.015):
 
 
 class TestEdgeSwipe(unittest.TestCase):
+    def test_off_by_default(self):
+        # it surprised many users: Preferences > GUI > Edge Swipe switches it on
+        from logic import settings
+        self.assertFalse(settings.defaults()["edge_swipe_panels"])
+
     def test_fast_move_out_right_toggles_right(self):
         self.assertEqual(_run([(600 + i * 60, 400) for i in range(8)]), ["right"])
 

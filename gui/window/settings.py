@@ -101,20 +101,25 @@ class SettingsMixin:
             self.save_secrets()
 
     def load_secrets(self):
+        """install.json (per machine) + secrets.json (credentials) as one dict.
+        Credentials still in install.json, or an old whole-file secrets.json, are
+        rewritten into the split layout right away (logic/settings.py load_install)."""
         from logic import settings as prefs_io
-        data = prefs_io.read_json(self._app_file("install.json"))
-        if data is None:
-            legacy = prefs_io.read_json(self._app_file("secrets.json"))
-            if legacy is not None:
-                data = legacy
-                try:
-                    prefs_io.write_json_atomic(self._app_file("install.json"), data)
-                    os.remove(self._app_file("secrets.json"))
-                except OSError as e:
-                    print(f"Error migrating secrets.json: {e}")
-        return data or {}
+        folder = self._settings_dir()
+        data, needs_save = prefs_io.load_install(folder)
+        if needs_save and not os.environ.get("INGESTDESKTOP_NO_SAVE"):
+            try:
+                prefs_io.save_install(folder, data)
+                print("[Prefs] Credentials moved to secrets.json (install.json keeps no keys).")
+            except Exception as e:
+                print(f"Error splitting install.json / secrets.json: {e}")
+        return data
 
     def load_initial_data(self):
+        # Preferences that can't work as they are (bad regex, value out of range...): say so once
+        from logic import schema
+        for _key, problem in schema.validate(self.config):
+            self.log_message(f"Preferences: {problem}", "warning")
         # Apply label regex
         label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z0-9_\\-\\.\\s]*$")
         # Upgrade old strict regex if found
@@ -284,6 +289,12 @@ class SettingsMixin:
         old_regex = self.config.get("version_regex", r"([._]v|v)(\d+)")
         old_exts = json.dumps(self.config.get("extensions", {}), sort_keys=True)
 
+        # Open Tuner (category presets) loads the selected item as its input
+        from gui.preset_widget import PresetWidget
+        try:
+            PresetWidget.selected_items = list(self._selected_items())
+        except Exception:
+            PresetWidget.selected_items = []
         dialog = PreferencesDialog(self.config, self.secrets, self)
         
         # Set size to 80% of main window
@@ -301,12 +312,14 @@ class SettingsMixin:
     def _apply_preferences(self, new_config, new_secrets, old_detect, old_thumb, old_regex, old_exts, show_message=True, save=True):
         self.config.update(new_config)
         self.secrets.update(new_secrets)
+        from logic import repl as _repl
+        _repl.set_allow_python(self.secrets)
         from logic import settings as prefs_io
         prefs_io.with_aliases(self.config)
         from gui.video_player import set_inline_video_disabled
         set_inline_video_disabled(self.config.get("disable_inline_video", False))
         if getattr(self, "edge_swipe", None) is not None:
-            self.edge_swipe.enabled = bool(self.config.get("edge_swipe_panels", True))
+            self.edge_swipe.enabled = bool(self.config.get("edge_swipe_panels", False))
         
         default_cols = self.config.get("default_columns", 12)
         default_text_size = self.config.get("default_text_size", 10)
@@ -322,7 +335,6 @@ class SettingsMixin:
         # Update sliders first so items are sized correctly before rearrange
         self.thumb_area.slider_text_size.setValue(default_text_size)
         
-        self.model.tooltip_template = self.config.get("item_info_generic", "")
         self.thumb_area.slider_thumb_size.setValue(default_thumb_size)
         # Never force a re-grid here: applying preferences must keep the user's layout.
         # New/unplaced items are still laid out by rearrange_items().
@@ -335,9 +347,12 @@ class SettingsMixin:
         self.thumb_area.update_label_validator(label_regex)
         
         # Update Tooltip templates
-        tt_keys = ["item_info_stills", "item_info_sequences", "item_info_videos", "item_info_other", "item_info_ayon"]
-        tt_templates = {k: self.config.get(k, "") for k in tt_keys}
+        from logic.item_context import ITEM_INFO_KEYS
+        tt_templates = {k: self.config.get(k, "") for k in ITEM_INFO_KEYS}
+        self.model.item_info_templates = dict(tt_templates)
+        self.model.item_info_tooltip = bool(self.config.get("item_info_tooltip", False))
         self.thumb_area.set_tooltip_templates(tt_templates)
+        self.thumb_area.set_info_align(self.config.get("item_info_align", "Top"))
         
         # Update Filter Panel sequence display
         version_regex = self.config.get("version_regex", r"([._]v|v)(\d+)")
@@ -349,27 +364,9 @@ class SettingsMixin:
             version_regex
         )
         
-        # Update model properties that affect string expansion before updating model presets
-        self.model.product_name_template = self.config.get("product_name", "{label}")
-        self.model.product_name_camel = self.config.get("product_name_camel", True)
-        self.model.stills_thumb_same = self.config.get("stills_thumb_same", True)
-        self.model.high_res_size = self.config.get("thumb_size", 512)
-        self.model.default_fps = self.config.get("default_fps", 25.0)
-        self.model.use_fps_from_metadata = self.config.get("use_fps_from_metadata", True)
-        
-        self.model.thumb_location = self.config.get("thumb_location", "Relative to Source Folder")
-        self.model.thumb_location_path = self.config.get("thumb_location_path", "_thumbs")
-        self.model.thumb_suffix = self.config.get("thumb_suffix", "_thumbnail")
-        self.model.thumb_format = self.config.get("thumb_format", ".jpg")
-        
-        from utils import expand_env_vars
-        self.model.ffmpeg_path = expand_env_vars(self.secrets.get("ffmpeg_path", "ffmpeg.exe"))
-        self.model.ffprobe_path = expand_env_vars(self.secrets.get("ffprobe_path", "ffprobe.exe"))
-        self.model.oiiotool_path = expand_env_vars(self.secrets.get("oiiotool_path", "oiiotool.exe"))
-        vfxtrans_path = expand_env_vars(self.secrets.get("vfxtranscode", ""))
-        self.model.vfxtranscode = os.path.abspath(vfxtrans_path).replace("\\", "/") if vfxtrans_path else ""
-        ocio_config_path = expand_env_vars(self.secrets.get("ocio_config", ""))
-        self.model.ocio_config = os.path.abspath(ocio_config_path).replace("\\", "/") if ocio_config_path else ""
+        # Values tokens and paths are worked out with (product name, fps, thumbnails, tool
+        # paths) - logic/item_context.py, shared with core/ and the CLI
+        self.model.apply_settings(self.config, self.secrets)
         
         if save:
             self.save_config()
@@ -466,6 +463,7 @@ class SettingsMixin:
         if hasattr(self, "thumb_area") and self.thumb_area:
             self.config["default_columns"] = self.thumb_area._last_arrange_vals["cols"]
             self.config["thumbnails_show_text"] = self.thumb_area.btn_show_text.isChecked()
+            self.config["thumbnails_show_info"] = self.thumb_area.btn_show_info.isChecked()
             self.config["thumbnails_show_frames"] = self.thumb_area.btn_show_frames.isChecked()
             self.config["default_text_size"] = self.thumb_area.slider_text_size.value()
             self.config["default_thumb_size"] = self.thumb_area.slider_thumb_size.value()
@@ -500,7 +498,11 @@ class SettingsMixin:
 
         # 2. Thumbnails Panel
         if hasattr(self, "thumb_area") and self.thumb_area:
-            self.model.tooltip_template = self.config.get("item_info_generic", "")
+            from logic.item_context import ITEM_INFO_KEYS
+            tt_templates = {k: self.config.get(k, "") for k in ITEM_INFO_KEYS}
+            self.model.item_info_templates = dict(tt_templates)
+            self.model.item_info_tooltip = bool(self.config.get("item_info_tooltip", False))
+            self.thumb_area.tooltip_templates = tt_templates
             
             default_cols = self.config.get("default_columns", 12)
             default_text_size = self.config.get("default_text_size", 10)
@@ -521,6 +523,8 @@ class SettingsMixin:
             show_text = self.config.get("thumbnails_show_text", True)
             self.thumb_area.btn_show_text.setChecked(show_text)
             self.thumb_area._on_show_text_toggled(show_text)
+            self.thumb_area.set_info_align(self.config.get("item_info_align", "Top"))
+            self.thumb_area.set_show_info(self.config.get("thumbnails_show_info", False), shift=False)
             self.thumb_area.btn_show_frames.setChecked(self.config.get("thumbnails_show_frames", True))
             
             player_mode = self.config.get("player_mode", "stop")
@@ -549,8 +553,11 @@ class SettingsMixin:
                 "flat": self.config.get("filter_flat", self.config.get("filter_toggles", {}).get("flat", False)),
                 "v_stack": self.config.get("filter_v_stack", self.config.get("filter_toggles", {}).get("v_stack", False)),
                 "sequences": self.config.get("filter_sequences", self.config.get("filter_toggles", {}).get("sequences", True)),
+                "thumbs": self.config.get("filter_toggles", {}).get("thumbs", False),
+                "display_thumbs": self.config.get("filter_toggles", {}).get("display_thumbs", True),
             }
             self.filter_panel.set_toggle_states(toggles)
+            self.filter_panel.set_hidden_categories(self.config.get("filter_hidden_categories", []) or [])
 
         # 4. Validation Checkboxes
         if hasattr(self, "chk_check_versions") and self.chk_check_versions:
@@ -598,9 +605,9 @@ class SettingsMixin:
             return
         from logic import settings as prefs_io
         try:
-            prefs_io.write_json_atomic(self._app_file("install.json"), self.secrets)
+            prefs_io.save_install(self._settings_dir(), self.secrets)  # keys -> secrets.json only
         except Exception as e:
-            print(f"Error saving install.json: {e}")
+            print(f"Error saving install.json / secrets.json: {e}")
 
     def update_preset_dropdown(self):
         """Populate the TopBar preset combobox with available presets from presets_folder."""

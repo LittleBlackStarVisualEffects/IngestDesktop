@@ -229,7 +229,8 @@ class CanvasLayoutMixin:
             is_rev = getattr(item_data, "is_review_repre", False)
             
             is_rev = is_rev or getattr(item_data, "is_review", False)
-            if show_by_tag and in_path and is_young_enough and matches_search and not is_ignored and is_visible_ver and (show_reviews or not is_rev):
+            by_category = not (hasattr(self.model, "hidden_by_category") and self.model.hidden_by_category(item_data))
+            if show_by_tag and in_path and is_young_enough and matches_search and not is_ignored and is_visible_ver and (show_reviews or not is_rev) and by_category:
                 item.show()
                 visible_items.append(item)
             else:
@@ -400,6 +401,7 @@ class CanvasLayoutMixin:
     # by that fixed part too, and items neither overlap nor drift apart.
 
     def _begin_thumb_scale(self):
+        from gui.canvas.thumbnail_item import INFO_GAP
         sel = [it for it in self.scene.selectedItems() if isinstance(it, ThumbnailItem) and it.isVisible()]
         targets = sel or [it for it in self.item_to_thumb.values() if it.isVisible()]
         if not targets:
@@ -433,7 +435,7 @@ class CanvasLayoutMixin:
             "pos": {it: (it.pos().x(), it.pos().y(), col_rank(it.pos().x()), row_rank(it.pos().y()))
                     for it in moved},
             "anchor": (ax, ay),
-            "fixed_w": 20.0,               # frame padding (does not scale)
+            "fixed_w": 20.0 + (INFO_GAP if getattr(self.scene, "show_info", False) else 0.0),  # padding (does not scale)
             "fixed_h": 20.0 + label_area,  # padding + label area
             "all": not sel,
             "default": default,
@@ -515,8 +517,11 @@ class CanvasLayoutMixin:
         if rect.isNull() or rect.isEmpty():
             return
         win = self.window()
-        if win is not None and win.layout() is not None:
-            win.layout().activate()  # apply a pending resize (panel just shown / hidden)
+        # QWidget.layout(win), not win.layout(): ThumbnailArea keeps its own layout in a
+        # `self.layout` attribute, which hides the method when the area is its own window
+        lay = QWidget.layout(win) if win is not None else None
+        if lay is not None:
+            lay.activate()  # apply a pending resize (panel just shown / hidden)
         vp = self.view.viewport().rect()
         if vp.width() < 4 or vp.height() < 4:
             return
@@ -585,10 +590,11 @@ class CanvasLayoutMixin:
         marker = QGraphicsEllipseItem(-r, -r, r * 2, r * 2)
         marker.setPos(pos)
         marker.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
-        pen = QPen(QColor(0, 255, 255), 2)
+        # shades of grey: light ring, darker see-through fill
+        pen = QPen(QColor(210, 210, 210), 2)
         pen.setCosmetic(True)
         marker.setPen(pen)
-        marker.setBrush(QBrush(QColor(0, 255, 255, 80)))
+        marker.setBrush(QBrush(QColor(128, 128, 128, 80)))
         marker.setZValue(9999)
         marker._is_placement_marker = True  # ignored by clicks (ThumbnailArea._item_at)
         marker.setAcceptedMouseButtons(Qt.NoButton)
@@ -630,6 +636,9 @@ class CanvasLayoutMixin:
         thumb_h = max(100, thumb_h)
         
         spacing_x = thumb_size + 50
+        if getattr(self.scene, "show_info", False):
+            from gui.canvas.thumbnail_item import info_width
+            spacing_x += info_width(thumb_size)
         
         current_row = 0
         current_col = 0
@@ -777,6 +786,74 @@ class CanvasLayoutMixin:
         self._arrange_dialog.raise_()
         self._arrange_dialog.activateWindow()
 
+    # -- initial layout after a scan -------------------------------------------
+    def best_grid_columns(self, items, view_w, view_h, vals):
+        """Columns for a grid that, framed, shows the items as big as possible in a
+        view of view_w x view_h (depends on the visible panels and the item count/shapes)."""
+        from gui.canvas.thumbnail_item import info_width
+        n = len(items)
+        if n == 0 or view_w <= 0 or view_h <= 0:
+            return 1
+        size = vals.get("thumb_size") or self.slider_thumb_size.value()
+        show_text = self.btn_show_text.isChecked()
+        fs = self.slider_text_size.value()
+        label = (fs * 1.5 * 3.5 + 10) if show_text else 0
+        info = info_width(size) if getattr(self.scene, "show_info", False) else 0
+
+        def aspect(t):
+            md = getattr(t.data, "metadata", None) or {}
+            try:
+                w, h = float(md.get("width") or 0), float(md.get("height") or 0)
+            except (TypeError, ValueError):
+                w = h = 0
+            if w > 1 and h > 1:
+                return w / h
+            pm = getattr(t.data, "thumbnail", None)
+            if pm is not None and not pm.isNull() and pm.height():
+                return pm.width() / pm.height()
+            return 16 / 9
+
+        cell_w = size + 20 + info + vals.get("gap_h", 20)
+        heights = sorted(size / max(aspect(t), 0.05) + 20 + label for t in items)
+        cell_h = heights[len(heights) // 2] + vals.get("gap_v", 20)  # the typical item
+        best_c, best_fit = 1, -1.0
+        for c in range(1, n + 1):
+            rows = -(-n // c)
+            fit = min(view_w / (c * cell_w), view_h / (rows * cell_h))
+            if fit > best_fit + 1e-9:
+                best_c, best_fit = c, fit
+        return best_c
+
+    def auto_layout(self):
+        """Initial layout of a fresh scan: a grid with the number of columns that fills the
+        visible canvas best, then framed. Items moved by hand are left where they are."""
+        targets = [t for t in self.item_to_thumb.values()
+                   if t.isVisible() and getattr(t.data, "pair_main", None) is None]
+        targets = [t for t in targets if not getattr(t, "is_manually_moved", False)]
+        if not targets:
+            self.frame_all()
+            return 0
+        all_items = getattr(self.model, "all_items", getattr(self.model, "items", [])) or []
+        order = {id(d): i for i, d in enumerate(all_items)}
+        targets.sort(key=lambda t: order.get(id(t.data), 0))
+        vp = self.view.viewport()
+        vals = dict(self._last_arrange_vals or {})
+        vals.setdefault("thumb_size", self.slider_thumb_size.value())
+        vals["thumb_size"] = self.slider_thumb_size.value()
+        vals.setdefault("gap_h", int(vals["thumb_size"] * 0.2))
+        vals.setdefault("gap_v", 20)
+        vals.setdefault("sort_by", "File Name")
+        vals.setdefault("paired_follow", True)
+        vals["cols"] = self.best_grid_columns(targets, vp.width(), vp.height(), vals)
+        self._apply_arrangement(targets, "grid", vals, anchor=(0.0, 0.0))
+        self._last_arrange_vals.update(cols=vals["cols"])
+        if hasattr(self, "slider_cols"):
+            self.slider_cols.blockSignals(True)
+            self.slider_cols.setValue(vals["cols"])
+            self.slider_cols.blockSignals(False)
+        self.frame_all()
+        return vals["cols"]
+
     def _apply_arrangement(self, items, mode, vals, anchor=None, ignore_manual=False, mark_manual=False):
         if not items: return
         
@@ -864,9 +941,12 @@ class CanvasLayoutMixin:
         line_height = font_size * 1.5
         label_area = (line_height * 3.5) + 10 if show_text else 0
 
+        from gui.canvas.thumbnail_item import info_width
+        show_info = bool(getattr(self.scene, "show_info", False))
+
         def get_item_w(thumb):
             t_size = getattr(thumb, "size", self.slider_thumb_size.value())
-            return t_size + 20
+            return t_size + 20 + (info_width(t_size) if show_info else 0)
 
         follow_gap = 10  # space between a main item and its paired review(s)
 

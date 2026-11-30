@@ -9,6 +9,7 @@ import re
 import logging
 
 from utils import apply_capitalization
+from logic.repl import apply_repl
 
 
 def get_parse_target(item, parse_mode, scan_folder=""):
@@ -53,49 +54,8 @@ def parse_item_tags(item, config, scan_folder=""):
     """Parse filename or path using regexes and repl expressions according to parse settings and store in item.metadata."""
 
     def _apply_repl(match, repl_str, default_val):
-        """Helper to process third step: Repl (regex expand or lambda evaluation with support for arbitrary text & \\1, \\2... \\n groups)."""
-        if not repl_str or not repl_str.strip():
-            return default_val
-        repl_clean = repl_str.strip()
-        if repl_clean.startswith("lambda"):
-            try:
-                fn = eval(repl_clean, {"re": re, "os": os, "str": str, "int": int, "float": float, "len": len, "abs": abs, "min": min, "max": max})
-                return str(fn(match))
-            except Exception as e:
-                logging.error(f"Error evaluating lambda repl '{repl_clean}': {e}")
-                return default_val
-        else:
-            try:
-                return match.expand(repl_clean)
-            except Exception:
-                pass
-
-            try:
-                res = repl_clean
-
-                def replace_g(m):
-                    k = m.group(1)
-                    if k.isdigit():
-                        idx = int(k)
-                        return str(match.group(idx)) if 0 <= idx <= len(match.groups()) else m.group(0)
-                    return str(match.group(k))
-                res = re.sub(r"\\g<([^>]+)>", replace_g, res)
-
-                num_groups = len(match.groups())
-                for g_idx in range(num_groups, 0, -1):
-                    target = f"\\{g_idx}"
-                    if target in res:
-                        g_val = match.group(g_idx)
-                        if g_val is not None:
-                            res = res.replace(target, str(g_val))
-
-                if "\\0" in res:
-                    res = res.replace("\\0", str(match.group(0) or ""))
-
-                return res
-            except Exception as e:
-                logging.error(f"Error expanding regex repl '{repl_clean}': {e}")
-                return default_val
+        """Third step: the Repl - groups, filters, or (only when allowed) a lambda. See logic/repl.py."""
+        return apply_repl(match, repl_str, default_val, config)
 
     # Version
     # 1. First: Parse dropdown target

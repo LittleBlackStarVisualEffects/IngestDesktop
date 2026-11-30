@@ -1,9 +1,66 @@
+import os
 import logging
 
 def repre_of(item):
     """Representation with tokens filled in (a preset may use "{extension}"), lower-case, no dot."""
     from logic import tokens
     return tokens.expand("{representation}", item).lower().lstrip(".")
+
+
+MOVIE_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv",
+                    ".ogg", ".ogv", ".mxf")
+DEFAULT_REVIEW_EXTENSIONS = ".mp4"
+
+
+def review_extensions(config):
+    """Preferences > Grouping > Review File Extensions as a set: {"mp4", "mov"}."""
+    raw = (config or {}).get("review_extensions", DEFAULT_REVIEW_EXTENSIONS) if isinstance(config, dict) else DEFAULT_REVIEW_EXTENSIONS
+    if isinstance(raw, (list, tuple)):
+        raw = " ".join(str(x) for x in raw)
+    return {e.strip().lower().lstrip(".") for e in str(raw).replace(",", " ").split() if e.strip()}
+
+
+def is_movie(item):
+    """A movie file (by category or extension) - a review candidate, not a review by itself."""
+    fp = (getattr(item, "file_path", "") or "").lower()
+    return (getattr(item, "category", "") or "") == "Video" or fp.endswith(MOVIE_EXTENSIONS)
+
+
+def is_paired_review(item):
+    md = getattr(item, "metadata", None) or {}
+    return getattr(item, "pair_main", None) is not None or bool(md.get("is_paired_review"))
+
+
+def is_unpaired(footage, movie, unpaired):
+    """The user unpaired this movie from this footage (config "unpaired_reviews")."""
+    if not unpaired:
+        return False
+    from logic.pairing import key_matches
+    return any(key_matches(k, footage.file_path, movie.file_path) for k in unpaired)
+
+
+def flag_reviews(group_items, review_exts, group_review_repres=None, unpaired=None):
+    """Set item.is_review_repre for one group. A movie is a review only when it has
+    something to review:
+      * it is paired by name with footage (logic/pairing.py), or
+      * its group also has non-movie footage (a sequence or still) and the movie
+        matches the group definition's review representations or, without those,
+        Review File Extensions (default .mp4).
+    A movie alone, or a group of only movies, is normal footage. `unpaired`: remembered
+    unpair keys (config "unpaired_reviews") - a movie the user unpaired from all the
+    group's footage is normal footage too."""
+    footage = [it for it in group_items if not is_movie(it) and not is_paired_review(it)]
+    has_footage = bool(footage)
+    wanted = {r.lower().lstrip(".") for r in (group_review_repres or []) if r}
+    for it in group_items:
+        if is_paired_review(it):
+            it.is_review_repre = True
+            continue
+        flag = False
+        if has_footage and is_movie(it) and not all(is_unpaired(f, it, unpaired) for f in footage):
+            ext = os.path.splitext(getattr(it, "file_path", "") or "")[1].lower().lstrip(".")
+            flag = (repre_of(it) in wanted or ext in wanted) if wanted else ext in review_exts
+        it.is_review_repre = flag
 
 
 def compute_group_key(item, template=None, settings=None):
@@ -13,9 +70,22 @@ def compute_group_key(item, template=None, settings=None):
     {folder_name}... mean exactly the same here as in the CSV and product names.
     """
     from logic import tokens
+    import re
     if not template:
         template = "{folder_name}{task_name}{variant}{version}"
-    return tokens.expand(template, item, settings)
+    key = tokens.expand(template, item, settings)
+    # Only the version (or nothing) parsed: the key says nothing about the item, and every
+    # such file would land in one group (and movies would become reviews of unrelated
+    # footage). Such an item is a group of its own.
+    ident = re.sub(r"\{(version|frame|ext|extension)[^}]*\}", "", template)
+    if ident != template or not key:
+        rest = tokens.expand(ident, item, settings) if ident.strip() else ""
+        if not (rest or "").strip(" _-.|/\\"):
+            return SOLO_PREFIX + (getattr(item, "file_path", "") or str(id(item))).replace("\\", "/")
+    return key
+
+
+SOLO_PREFIX = "solo:"  # group key of an item that nothing identifying was parsed for
 
 def find_matching_group_def(group_items, group_defs):
     """Find the first matching enabled group definition for a list of items in a group."""
@@ -228,7 +298,11 @@ def pair_group_reviews(group_items, config=None):
             if (getattr(nv, "metadata", None) or {}).get("paired_review"):
                 continue  # already paired by name with its own review (logic/pairing.py)
             if unpaired and any(key_matches(k, nv.file_path, primary_video.file_path) for k in unpaired):
-                continue  # the user unpaired this review from this footage
+                # the user unpaired this review from this footage
+                if (getattr(nv, "review_file_path", "") or "").replace("\\", "/") == video_path:
+                    nv.review_file_path = ""
+                    nv.review_status = "waiting"
+                continue
             nv.review_file_path = video_path
             nv.review_status = "done"
 
@@ -237,8 +311,7 @@ def pair_group_reviews(group_items, config=None):
             v.review_file_path = (v.file_path or "").replace("\\", "/") if getattr(v, "pair_main", None) is not None else video_path
             v.review_status = "done"
             v_repre = repre_of(v)
-            if (target_review_repres and v_repre in target_review_repres) or v == primary_video or getattr(v, "is_review_repre", False) or v_repre in ("mp4", "mov", "webm", "mxf", "h264"):
-                v.is_review_repre = True
+            # whether it is a review is decided by flag_reviews (needs footage in the group)
     else:
         for nv in non_video_items:
             if (getattr(nv, "metadata", None) or {}).get("paired_review"):

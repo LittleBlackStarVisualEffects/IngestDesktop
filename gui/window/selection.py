@@ -952,6 +952,14 @@ class SelectionMixin:
             self._on_tag_selection()
             return
 
+        if action == "inspector":
+            self.open_inspector(data)
+            return
+
+        if action == "f2":  # context menu "Rename..." = the F2 key
+            self._on_f2_pressed()
+            return
+
         if action == "rename_done":
             row, new_label = data
             idx = self.model.index(row, 2)
@@ -1001,15 +1009,17 @@ class SelectionMixin:
                             row_idx = i
                             break
 
-                dialog = RenameDialog(initial_text, self)
+                if row_idx == -1:
+                    return
+                from gui.item_texts_dialog import ItemTextsDialog
+                item = self.model.items[row_idx]
+                if getattr(item, "pair_main", None) is not None and item.pair_main in self.model.items:
+                    item = item.pair_main  # a paired review is renamed with its main file
+                dialog = ItemTextsDialog(item, getattr(self.model, "label_allowed_regex", ""), self,
+                                         model=self.model, apply=self._apply_item_texts_to,
+                                         navigate=self._show_item_for_edit)
                 if dialog.exec():
-                    new_label = dialog.get_text()
-                    if new_label and row_idx != -1:
-                        old_label = initial_text
-                        idx = self.model.index(row_idx, 2)
-                        if self.model.setData(idx, new_label, Qt.EditRole):
-                            self.log_message(f"Renamed '{old_label}' -> '{new_label}'", "success")
-                            self.spreadsheet.table.resizeColumnToContents(2)
+                    self._apply_item_texts_to(dialog.item, dialog.changes())
                 return
             else:
                 title = f"Add {action.capitalize()}"
@@ -1019,6 +1029,93 @@ class SelectionMixin:
         
         self.model.modify_labels(self.spreadsheet.table.selectionModel(), action, data)
         self.log_message(f"Applied bulk action '{action}' with data '{data}' to selection.")
+
+    def _selected_items(self):
+        """Items selected in the spreadsheet, else on the canvas (same rule as F2)."""
+        rows = sorted({idx.row() for idx in self.spreadsheet.table.selectionModel().selectedIndexes()})
+        items = [self.model.items[r] for r in rows if 0 <= r < len(self.model.items)]
+        if not items:
+            items = [t.data for t in self.thumb_area.scene.selectedItems()
+                     if getattr(t, "data", None) is not None and not callable(t.data)]
+        return items
+
+    def _on_get_repre_pressed(self):
+        """Ctrl+G: AYON panel > Get Repre of the lowest selected level."""
+        done = self.ayon_panel.get_repre_for_selection() if hasattr(self, "ayon_panel") else ""
+        if not done:
+            self.log_message("Get Repre (Ctrl+G): select a folder, task, product or representation "
+                             "in the AYON panel.", "warning")
+
+    def _on_inspector_pressed(self):
+        """Ctrl+I: Inspector for the one selected item."""
+        if getattr(self.spreadsheet, "btn_csv", None) is not None and self.spreadsheet.btn_csv.isChecked():
+            self.log_message("Inspector: not available in the CSV view.", "warning")
+            return
+        items = self._selected_items()
+        if len(items) != 1:
+            self.log_message("Inspector: select exactly one item (Ctrl+I).", "warning")
+            return
+        self.open_inspector(items[0])
+
+    def open_inspector(self, item):
+        """Context menu > Inspector...: one window, reused; shows the given item."""
+        if item is None:
+            return
+        from gui.inspector_dialog import InspectorDialog
+        dlg = getattr(self, "_inspector", None)
+        if dlg is None:
+            dlg = InspectorDialog(self)
+            self._inspector = dlg
+        dlg.show_item(item, self.model)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _apply_item_texts_to(self, item, changes):
+        try:
+            row = self.model.items.index(item)
+        except ValueError:
+            return
+        self._apply_item_texts(row, changes)
+
+    def _show_item_for_edit(self, item):
+        """F2 dialog Previous / Next: select the item in the app and bring it into view."""
+        try:
+            row = self.model.items.index(item)
+        except ValueError:
+            return
+        self.spreadsheet.table.selectRow(row)
+        thumb = self.thumb_area.item_to_thumb.get(item) if hasattr(self, "thumb_area") else None
+        if thumb is not None:
+            self.thumb_area.scene.clearSelection()
+            thumb.setSelected(True)
+            self.thumb_area.view.centerOn(thumb)
+
+    def _apply_item_texts(self, row, changes):
+        """Write the F2 dialog's changes (label, variant_user, version_user, comment) to one item."""
+        if not changes:
+            return
+        item = self.model.items[row]
+        done = []
+        if "label" in changes:
+            old = item.label
+            if self.model.setData(self.model.index(row, 2), changes["label"], Qt.EditRole):
+                done.append(f"label '{old}' -> '{changes['label']}'")
+                # paired reviews are renamed the same
+                for rev in list(getattr(item, "paired_reviews", []) or []):
+                    if rev in self.model.items:
+                        self.model.setData(self.model.index(self.model.items.index(rev), 2), item.label, Qt.EditRole)
+                self.spreadsheet.table.resizeColumnToContents(2)
+        if "variant_user" in changes and self.model.setData(self.model.index(row, 4), changes["variant_user"], Qt.EditRole):
+            done.append(f"variant user '{changes['variant_user']}'")
+        if "version_user" in changes and self.model.setData(self.model.index(row, 10), changes["version_user"], Qt.EditRole):
+            done.append(f"version user '{changes['version_user']}'")
+        if "comment" in changes:
+            item.comment = changes["comment"]
+            self.model.dataChanged.emit(self.model.index(row, 0), self.model.index(row, self.model.columnCount() - 1))
+            done.append("comment")
+        if done:
+            self.log_message(f"{item.label}: " + ", ".join(done), "success")
 
     def _on_tag_selection(self):
         """Unified tagging handler for both views."""
@@ -1072,6 +1169,73 @@ class SelectionMixin:
         self._refresh_after_pairing_change()
         names = ", ".join(os.path.basename(r.file_path) for _m, r in pairs)
         self.log_message(f"Unpaired {len(pairs)} review(s): {names}", "info")
+
+    def _on_unpair_thumbnail_requested(self, items):
+        """File panel > Unpair Thumbnail: the items stop using the thumbnail file that was
+        paired with them at the scan and get their own thumbnail. Remembered in
+        "unpaired_thumbnails" so a rescan does not pair them again."""
+        from logic.pairing import unpair_key
+        items = [it for it in (items or []) if (it.metadata or {}).get("paired_thumbnail")]
+        if not items:
+            return
+        remembered = list(self.config.get("unpaired_thumbnails", []) or [])
+        names = []
+        for it in items:
+            thumb = it.metadata.pop("paired_thumbnail")
+            key = unpair_key(it.file_path, thumb)
+            if key not in remembered:
+                remembered.append(key)
+            if os.path.normcase(os.path.abspath(it.conversion_thumb_path or "")) == os.path.normcase(os.path.abspath(thumb)):
+                it.conversion_thumb_path = ""
+            names.append(os.path.basename(thumb))
+        self.config["unpaired_thumbnails"] = remembered
+        self.save_config()
+        if hasattr(self, "filter_panel"):
+            self.filter_panel.proxy._rebuild_cache()
+        self.start_conversions(items, force=False)  # their own thumbnails
+        self.log_message(f"Unpaired {len(items)} thumbnail(s): {', '.join(names[:5])}"
+                         f"{' ...' if len(names) > 5 else ''}", "info")
+
+    def _on_set_thumbnail_requested(self, main, path):
+        """File panel > Set as Thumbnail: `path` becomes main's thumbnail. Remembered in
+        "manual_thumbnails" (a rescan keeps it). A still that was an item of its own stops
+        being one; another item using the file as its thumbnail lets go of it."""
+        from logic.pairing import unpair_key, key_matches
+        if main is None or not path or not os.path.isfile(path):
+            return
+        fwd = os.path.normpath(path).replace("\\", "/")
+        n = lambda p: os.path.normcase(os.path.normpath(os.path.abspath(p or "")))
+        all_items = list(getattr(self.model, "all_items", self.model.items) or [])
+        for it in all_items:
+            if it is not main and n((it.metadata or {}).get("paired_thumbnail")) == n(fwd):
+                it.metadata.pop("paired_thumbnail", None)
+                if n(it.conversion_thumb_path) == n(fwd):
+                    it.conversion_thumb_path = ""
+        main.metadata["paired_thumbnail"] = fwd
+        main.conversion_thumb_path = fwd
+        from utils import generate_thumbnail
+        pix = generate_thumbnail(fwd, self.config.get("default_thumb_size", 150))
+        if pix:
+            main.thumbnail = pix
+        # remembered: one manual thumbnail per footage
+        manual = [k for k in (self.config.get("manual_thumbnails", []) or [])
+                  if not (isinstance(k, str) and "|" in k and key_matches(k, main.file_path, k.split("|", 1)[1]))]
+        manual.append(unpair_key(main.file_path, fwd))
+        self.config["manual_thumbnails"] = manual
+        self.config["unpaired_thumbnails"] = [k for k in (self.config.get("unpaired_thumbnails", []) or [])
+                                              if not key_matches(k, main.file_path, fwd)]
+        # a still used as the thumbnail is not footage any more
+        as_item = [it for it in all_items if it is not main and n(it.file_path) == n(fwd)]
+        if as_item:
+            self.model.remove_items(as_item)
+            if hasattr(self.thumb_area, "remove_items_for"):
+                self.thumb_area.remove_items_for(as_item)
+        self.save_config()
+        self.model.update_item(main)
+        if hasattr(self, "filter_panel"):
+            self.filter_panel.proxy._rebuild_cache()
+            self.filter_panel._update_pair_indicator()
+        self.log_message(f"Thumbnail of {os.path.basename(main.file_path)}: {os.path.basename(fwd)}", "info")
 
     def _on_pair_requested(self, pairs):
         """Pair (main, review) pairs by hand: "Pair" (again) and "Pair as main".
@@ -1134,20 +1298,10 @@ class SelectionMixin:
         self.config["show_reviews"] = checked
         self.show_reviews = checked
 
-        rev_repres = [r.strip().lower().lstrip(".") for r in self.config.get("review_representations", ["mp4", "mov"]) if r.strip()]
         is_csv = getattr(self.spreadsheet, "_is_csv_mode", False) if hasattr(self, "spreadsheet") else False
         items_source = self.csv_preview_model.tagged_items if (is_csv and hasattr(self, "csv_preview_model")) else (self.model.items if hasattr(self, "model") else [])
-
-        review_items = []
-        for item in items_source:
-            is_rev = getattr(item, "is_review_repre", False)
-            if not is_rev:
-                repre = repre_of(item)
-                if repre in rev_repres or getattr(item, "category", "") == "Review" or (item.metadata and item.metadata.get("is_paired_review", False)):
-                    is_rev = True
-                    item.is_review_repre = True
-            if is_rev:
-                review_items.append(item)
+        # which items are reviews is decided by grouping (logic/grouping_engine.py flag_reviews)
+        review_items = [it for it in items_source if getattr(it, "is_review", False)]
 
         # Only the spreadsheet: the canvas and the file panel have their own toggles
         if hasattr(self, "spreadsheet"):

@@ -37,6 +37,8 @@ ALIASES = {
     "prod_name": "product_name",
     "item.version": "version",
     "ayon_path_val": "ayon_path",
+    "oiio": "oiiotool",          # used by the deployed EXR thumbnail command
+    "ocio_config": "ocio",
 }
 
 # Tokens whose value may itself be a template
@@ -69,6 +71,7 @@ class _Settings:
     use_fps_from_metadata = True
     stills_thumb_same = True
     high_res_size = 512
+    thumb_quality = 80
     ffmpeg_path = "ffmpeg.exe"
     ffprobe_path = "ffprobe.exe"
     oiiotool_path = "oiiotool.exe"
@@ -80,6 +83,9 @@ class _Settings:
         return ""
 
     def prefs_review_path(self, item):
+        return ""
+
+    def review_target_path(self, item):
         return ""
 
 
@@ -331,8 +337,18 @@ class _Resolver:
         return ""
 
     def t_prefs_highres_thumb_size(self): return str(self._get("high_res_size", 512))
+    def t_thumb_quality(self): return str(self._get("thumb_quality", 80))
+
+    def t_thumb_qscale(self):
+        """Thumbnail quality as ffmpeg's JPEG -q:v (2 = best .. 31 = worst), from the 0-100 slider."""
+        try:
+            q = max(0, min(100, int(self._get("thumb_quality", 80))))
+        except (TypeError, ValueError):
+            q = 80
+        return str(round(31 - q * 29 / 100))
     def t_prefs_thumb_path(self): return self.s.prefs_thumb_path(self.item) if hasattr(self.s, "prefs_thumb_path") else ""
     def t_prefs_review_path(self): return self.s.prefs_review_path(self.item) if hasattr(self.s, "prefs_review_path") else ""
+    def t_review_target_path(self): return self.s.review_target_path(self.item) if hasattr(self.s, "review_target_path") else ""
 
     def _abs(self, p):
         return os.path.abspath(p).replace("\\", "/") if p else ""

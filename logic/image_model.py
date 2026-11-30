@@ -1,281 +1,21 @@
 import os
 import re
+import logging
 from utils import strip_sequence_counter, app_dir
 from logic import tokens
 from logic import paths as item_paths
 from PySide6.QtCore import Qt, QAbstractTableModel, QModelIndex, Signal
 from PySide6.QtGui import QPixmap, QColor
-
-def parse_version_folder(directory, version_regex):
-    if not directory:
-        return None, None
-    base = os.path.basename(directory)
-    try:
-        match = re.match(r"^(?:" + version_regex + r")$", base, re.IGNORECASE)
-    except re.error:
-        return None, None
-    if match:
-        from logic.seqparse import version_from_match
-        ver = version_from_match(match)
-        if ver is not None:
-            return os.path.dirname(directory), ver
-    return None, None
-
-# Fields a paired review takes from its main file (logic/pairing.py). While the
-# review is paired they are read live from the main file, so any change there -
-# cell edit, Replace, AYON assignment, version check, project load - shows on the
-# review at once. Writes to a paired review are ignored (the fields are read-only
-# on the review); on unpair the review shows its own values again.
-INHERITED_FIELDS = ("ayon_path", "variant", "variant_user", "version", "version_user",
-                    "last_ayon_version", "comment", "is_tagged")
-# Inherited fields whose writes on a paired review go to the main file instead of
-# being ignored: enabling/disabling a review enables/disables the whole pair.
-FORWARDED_FIELDS = ("is_tagged",)
+# ImageItem and its helpers live in logic/items.py (no Qt); re-exported for old imports
+from logic.item_context import ItemContext
+from logic.items import (ImageItem, INHERITED_FIELDS, FORWARDED_FIELDS, parse_version_folder,  # noqa: F401
+                         link_pairs_from_metadata, _inherited_field, _norm_fp)
 
 
-def _inherited_field(name):
-    own = "_own_" + name
-    forward = name in FORWARDED_FIELDS
-
-    def fget(self):
-        main = self.__dict__.get("pair_main")
-        if main is not None:
-            return getattr(main, name)
-        return self.__dict__.get(own)
-
-    def fset(self, value):
-        main = self.__dict__.get("pair_main")
-        if main is not None:
-            if forward:
-                setattr(main, name, value)
-            return  # read-only while paired: edit the main file instead
-        self.__dict__[own] = value
-
-    return property(fget, fset, doc=f"{name} (inherited from the main file while paired)")
-
-
-class ImageItem:
-    def __init__(self, file_path, label=None, version=1, category="Other", 
-                 preset_name=None, variant=None, product_type=None, camel_case=True,
-                 representation=None, colorspace=None, rep_tags=None, is_sequence=False,
-                 preset_data=None, frame_start=None, frame_end=None, metadata=None, comment="", variant_user="", version_user="", is_ayon_item=False):
-        self.file_path = file_path
-        self.filename = os.path.basename(file_path)
-        self.label = label or os.path.splitext(self.filename)[0]
-        self.version = version
-        self.version_user = str(version_user) if version_user is not None else ""
-        self.category = category
-        self.ayon_path = ""
-        self.ayon_task_name = ""
-        self.ayon_task_type = ""
-        self.ayon_task_assignee = ""
-        self.conversion_thumb_path = ""
-        self.review_status = "do not convert" # ["do not convert", "waiting", "processing", "done", "failed"]
-        self.last_ayon_version = None
-        self.is_tagged = True
-        self.is_selected = False
-        self.thumbnail = None
-        self.high_res_thumbnail = None
-        self.is_high_res_loading = False
-        self.high_res_failed = False
-        self.creation_time = 0
-        self.modification_time = 0
-        self.age_minutes = 0 
-        self.position = (0, 0) # (x, y)
-        self.size = 150
-        self.is_manually_moved = False
-        self.has_placed_position = False
-        self.is_custom_size = False
-        self.preset_name = preset_name
-        self.variant = variant
-        self.variant_user = variant_user or ""
-        self.product_type = product_type
-        self.camel_case = camel_case
-        self.representation = representation
-        self.is_sequence = is_sequence
-        self.colorspace = colorspace
-        self.rep_tags = rep_tags
-        self.preset_data = preset_data or {}
-        self.frame_start = frame_start
-        self.frame_end = frame_end
-        self.metadata = metadata or {}
-        self.is_duplicate = False
-        self.version_collision = None
-        self.comment = comment
-        self.ingest_status = "unknown"
-        self.is_review_repre = False
-        self.is_ayon_item = is_ayon_item
-        self.model = None
-        # Values copied from the AYON folder/task the item is assigned to
-        # (wins over parsed values while assigned), and the values parsed from
-        # the file name (restored when the assignment is cleared).
-        self.ayon_context = {}
-        self.parsed_tags = {}
-
-    # -- pairing (review movie <-> main file) ------------------------------
-    pair_main = None  # main ImageItem this review is paired to
-
-    @property
-    def paired_reviews(self):
-        """Review items paired to this main file."""
-        return self.__dict__.setdefault("_paired_reviews", [])
-
-    def pair_review(self, review):
-        """Pair `review` to this item: it inherits INHERITED_FIELDS live."""
-        if review is self or review is None:
-            return
-        if review.pair_main is not None:
-            review.pair_main.unpair_review(review)
-        review.pair_main = self
-        review.is_review_repre = True
-        md = review.metadata
-        md["paired_review_of"] = (self.file_path or "").replace("\\", "/")
-        md["is_paired_review"] = True
-        if review not in self.paired_reviews:
-            self.paired_reviews.append(review)
-        rp = (review.file_path or "").replace("\\", "/")
-        self.metadata["paired_reviews"] = [(r.file_path or "").replace("\\", "/") for r in self.paired_reviews]
-        if len(self.paired_reviews) == 1:
-            self.review_file_path = rp
-            self.metadata["paired_review"] = rp
-
-    def unpair_review(self, review):
-        """Undo pair_review: the review shows its own values again."""
-        if review in self.paired_reviews:
-            self.paired_reviews.remove(review)
-        if review.pair_main is self:
-            review.pair_main = None
-            review.metadata.pop("paired_review_of", None)
-            review.metadata.pop("is_paired_review", None)
-        rp = (review.file_path or "").replace("\\", "/")
-        self.metadata["paired_reviews"] = [(r.file_path or "").replace("\\", "/") for r in self.paired_reviews]
-        if not self.metadata["paired_reviews"]:
-            self.metadata.pop("paired_reviews", None)
-        if (getattr(self, "review_file_path", "") or "").replace("\\", "/") == rp:
-            nxt = self.paired_reviews[0].file_path.replace("\\", "/") if self.paired_reviews else ""
-            self.review_file_path = nxt
-            if nxt:
-                self.metadata["paired_review"] = nxt
-            else:
-                self.metadata.pop("paired_review", None)
-
-    def pair_members(self):
-        """The main file and all its paired reviews (just [self] when not paired)."""
-        main = self.pair_main if self.pair_main is not None else self
-        return [main] + list(main.paired_reviews)
-
-    def own_fields(self):
-        """The item's own values of INHERITED_FIELDS (what it shows when not paired)."""
-        return {n: self.__dict__.get("_own_" + n) for n in INHERITED_FIELDS}
-
-    def unpair_all(self):
-        """Unpair every review of this item, or this review from its main file."""
-        if self.pair_main is not None:
-            self.pair_main.unpair_review(self)
-        for r in list(self.paired_reviews):
-            self.unpair_review(r)
-
-    @property
-    def is_review(self):
-        """A review movie: marked as a review representation, or paired with footage by name."""
-        return bool(getattr(self, "is_review_repre", False) or (self.metadata or {}).get("is_paired_review")
-                    or (self.metadata or {}).get("paired_review_of"))
-
-    @property
-    def is_hidden_paired_review(self):
-        """A review movie that was paired by name with footage (logic/pairing.py).
-        It stays in the model so it is published with the footage (CSV), but it is
-        not shown as its own item in the canvas or the right panel."""
-        return bool((self.metadata or {}).get("paired_review_of"))
-
-    AYON_CONTEXT_KEYS = ("folder_path", "folder_name", "folder_type", "folder_status",
-                         "folder_description", "task_name", "task_type",
-                         "task_description", "task_status")
-
-    def remember_ayon_context(self):
-        """Snapshot the AYON values currently written into metadata by an assignment."""
-        self.ayon_context = {k: self.metadata.get(k, "") for k in self.AYON_CONTEXT_KEYS
-                             if self.metadata.get(k)}
-
-    def clear_ayon_assignment(self):
-        """Remove the AYON assignment and fall back to values parsed from the file name."""
-        self.ayon_path = ""
-        self.ayon_task_name = ""
-        self.ayon_task_type = ""
-        self.ayon_task_assignee = ""
-        self.ayon_context = {}
-        if not self.parsed_tags:
-            return  # unknown origin (e.g. old project file): leave metadata as it is
-        for k in self.AYON_CONTEXT_KEYS:
-            if k in self.parsed_tags:
-                self.metadata[k] = self.parsed_tags[k]
-            else:
-                self.metadata.pop(k, None)
-
-    @property
-    def effective_version(self):
-        v_user = str(getattr(self, "version_user", "")).strip()
-        if v_user:
-            try:
-                return int(v_user)
-            except ValueError:
-                return v_user
-        return self.version
-
-    @property
-    def effective_variant(self):
-        if self.pair_main is not None:
-            return self.pair_main.effective_variant
-        v_user = getattr(self, "variant_user", "") or ""
-        if v_user.strip():
-            return v_user.strip()
-
-        parsed_v = (self.metadata.get("variant_parsed", "") if self.metadata else "") or ""
-        var_template = getattr(self, "variant", "") or ""
-
-        if parsed_v and (not var_template or var_template in ("{variant_parsed}", "{variant}")):
-            return parsed_v
-
-        if parsed_v and "{variant_parsed}" in var_template:
-            return var_template.replace("{variant_parsed}", parsed_v)
-
-        if var_template:
-            return var_template
-
-        return parsed_v
-
-for _name in INHERITED_FIELDS:
-    setattr(ImageItem, _name, _inherited_field(_name))
-del _name
-
-
-def _norm_fp(p):
-    return os.path.normcase(os.path.normpath(os.path.abspath(p))) if p else ""
-
-
-def link_pairs_from_metadata(items):
-    """Re-link reviews to their main files from metadata["paired_review_of"]
-    (after loading a project or adding rescanned items). Returns the number linked."""
-    by_path = {}
-    ids = {id(it) for it in items}
-    for it in items:
-        by_path.setdefault(_norm_fp(getattr(it, "file_path", "")), it)
-    n = 0
-    for it in items:
-        md = getattr(it, "metadata", None) or {}
-        target = md.get("paired_review_of")
-        if not target or (it.pair_main is not None and id(it.pair_main) in ids):
-            continue  # not a review, or already linked to an item of this list
-        main = by_path.get(_norm_fp(target))
-        if main is None or main is it or main.pair_main is not None:
-            continue
-        main.pair_review(it)
-        n += 1
-    return n
-
-
-class ImageTableModel(QAbstractTableModel):
+class ImageTableModel(ItemContext, QAbstractTableModel):
     data_changed = Signal()
+    # (label, regex): a typed label did not match Preferences > GUI > Allowed Label Characters
+    label_refused = Signal(str, str)
 
     COLUMNS = [
         "Enable", "Thumbnail", "Label", "Variant", "Variant User", "Product Name", "Group By", "Category", "Preset", "Version", 
@@ -305,6 +45,7 @@ class ImageTableModel(QAbstractTableModel):
         # A paired review shows its main file's values: repaint it when the main row changes
         self.dataChanged.connect(self._refresh_paired_reviews)
         self.v_stack_enabled = False
+        self.hidden_categories = set()  # File panel category toggles that are off (logic/items.py)
         self.version_regex = r"([._]v|v)(\d+)"
         self.version_stacks = {}
         self.presets = {} # category -> preset_name
@@ -332,9 +73,6 @@ class ImageTableModel(QAbstractTableModel):
         self.presets = presets
         self.layoutChanged.emit()
 
-    def expand_tokens(self, text, item):
-        """Public wrapper for token expansion."""
-        return self._expand_string(text, item)
 
     def _refresh_paired_reviews(self, top_left, bottom_right, roles=None):
         if not self._items:
@@ -379,6 +117,8 @@ class ImageTableModel(QAbstractTableModel):
         if role == Qt.ForegroundRole:
             if not item.is_tagged:
                 return QColor("#ff4444")
+            if col == 14 and getattr(item, "ayon_assigned_by", "") == "guess":
+                return QColor("#e6b450")  # AYON path guessed by Guess Assign (not confirmed)
             if col == 2 and item.pair_main is not None:
                 return QColor("#ff00ff")  # paired review: magenta label
             
@@ -430,6 +170,8 @@ class ImageTableModel(QAbstractTableModel):
                 return self.product_name(item)
             if col == 6: # Group By
                 key = getattr(item, "group_key", "") or "-"
+                if key.startswith("solo:"):
+                    key = "-"  # nothing parsed to group by: a group of its own
                 if getattr(item, "group_error", False):
                     missing_str = ", ".join(getattr(item, "group_missing_repres", []))
                     return f"{key} [Missing: {missing_str}]"
@@ -461,20 +203,20 @@ class ImageTableModel(QAbstractTableModel):
                 return None
                 
         elif role == Qt.ToolTipRole:
-            template = getattr(self, "tooltip_template", "")
-            if template:
-                return self.expand_tokens(template, item)
-            return None
+            if col == 14 and item.ayon_path:
+                return {"user": "Assigned by hand (kept by Assign / Guess Assign).",
+                        "exact": "Assigned by Assign (exact name match).",
+                        "guess": "Guessed by Guess Assign - not confirmed. Assign it by hand to keep it.",
+                        }.get(getattr(item, "ayon_assigned_by", ""), "")
+            if not getattr(self, "item_info_tooltip", False):
+                return None  # Preferences > GUI > Item Info Tooltip is off
+            return self.item_info(item) or None
         
         elif role == Qt.CheckStateRole and col == 0:
             return Qt.Checked if item.is_tagged else Qt.Unchecked
 
         elif role == Qt.DecorationRole and col == 1:
-            if getattr(self, "show_thumbs", False):
-                ayon_thumb = getattr(item, "ayon_thumbnail", None)
-                if ayon_thumb:
-                    return ayon_thumb
-            return item.thumbnail
+            return item.thumbnail  # always the item's own (AYON thumbnails only in the AYON tree)
 
         elif role == Qt.BackgroundRole:
             if item.is_selected:
@@ -524,6 +266,8 @@ class ImageTableModel(QAbstractTableModel):
         
         if role == Qt.EditRole:
             if col == 2:
+                if not self.label_allowed(value):
+                    return False
                 item.label = value
             elif col == 4: # Variant User
                 item.variant_user = value
@@ -711,6 +455,10 @@ class ImageTableModel(QAbstractTableModel):
             else:
                 stack["picked"] = stack["max"]
 
+    def hidden_by_category(self, item):
+        from logic.items import hidden_by_category
+        return hidden_by_category(item, getattr(self, "hidden_categories", None))
+
     def is_item_visible_by_v_stack(self, item, v_stack_enabled):
         if not v_stack_enabled:
             return True
@@ -736,6 +484,26 @@ class ImageTableModel(QAbstractTableModel):
         if rows:
             self.dataChanged.emit(self.index(0, 0), self.index(len(self.items) - 1, self.columnCount() - 1))
 
+    def label_allowed(self, text):
+        """True when `text` matches Preferences > GUI > Allowed Label Characters.
+
+        Checked when a label is typed or changed by a label command, not while typing.
+        An empty pattern switches the check off; an invalid one is reported once in the
+        log and also switches it off (so a typo in the preference never blocks work)."""
+        pattern = (self.label_allowed_regex or "").strip()
+        if not pattern:
+            return True
+        try:
+            ok = re.fullmatch(pattern, str(text)) is not None
+        except re.error as e:
+            if getattr(self, "_bad_label_regex", None) != pattern:
+                self._bad_label_regex = pattern
+                logging.warning(f"Allowed Label Characters '{pattern}' is not a valid regex ({e}); labels are not checked.")
+            return True
+        if not ok:
+            self.label_refused.emit(str(text), pattern)
+        return ok
+
     def modify_labels(self, selection_model, action, data=None):
         """Apply bulk modifications to labels of selected items."""
         rows = set(index.row() for index in selection_model.selectedRows())
@@ -743,6 +511,7 @@ class ImageTableModel(QAbstractTableModel):
         
         for row in rows:
             item = self.items[row]
+            before = item.label
             if action == "reset":
                 # Strip extensions, counters, and versions to reset to base name
                 name = os.path.splitext(item.filename)[0]
@@ -782,7 +551,9 @@ class ImageTableModel(QAbstractTableModel):
                         item.label = item.label[n:] if n < len(item.label) else ""
                 except (ValueError, TypeError):
                     pass
-        
+            if item.label != before and not self.label_allowed(item.label):
+                item.label = before  # refused: keep the old label
+
         # Notify views that Label column (2) changed
         self.dataChanged.emit(self.index(min(rows), 2), self.index(max(rows), 2))
 
@@ -846,19 +617,9 @@ class ImageTableModel(QAbstractTableModel):
     def app_dir(self):
         return app_dir
 
-    def prefs_thumb_path(self, item):
-        return self._get_prefs_thumb_path(item)
 
-    def prefs_review_path(self, item):
-        return self._get_prefs_review_path(item)
 
-    def product_name(self, item):
-        """Final product name (template + CamelCase from Preferences)."""
-        return tokens.expand("{product_name}", item, self)
 
-    def variant_value(self, item):
-        """Variant with tokens such as {label} or {variant_parsed} filled in."""
-        return tokens.expand("{variant}", item, self)
 
     def _get_replacements(self, item, text="", use_global_camel=False):
         """{"{token}": value} for every known token (kept for older callers/tests)."""
@@ -879,33 +640,8 @@ class ImageTableModel(QAbstractTableModel):
                 pairs.append(f"{{metadata.{mk}}}={mv}")
         return "  ".join(pairs)
 
-    def _expand_string(self, text, item, use_global_camel=False):
-        """Expand tokens. use_global_camel=True applies the product-name CamelCase rule;
-        otherwise no CamelCase is applied (commands, paths, CSV cells, tooltips)."""
-        if not text:
-            return ""
-        if text == self.product_name_template:
-            return self.product_name(item)
-        camel = bool(self.product_name_camel) if use_global_camel else False
-        return tokens.expand(text, item, self, camel=camel)
 
-    def _get_prefs_thumb_path(self, item):
-        """Thumbnail path: an existing thumbnail paired during the scan, else the
-        path from preferences (rules shared with the scanner: logic/paths.py)."""
-        paired = (item.metadata or {}).get("paired_thumbnail")
-        if paired and os.path.isfile(paired):
-            return paired
-        return item_paths.thumb_path(item.file_path, item.is_sequence, self.source_folder,
-                                     self.thumb_location, self.thumb_location_path,
-                                     self.thumb_suffix, self.thumb_format)
 
-    def _get_prefs_review_path(self, item):
-        """Review path: the paired/found review if it exists, else the preset's target path."""
-        rev_fp = getattr(item, "review_file_path", None)
-        if rev_fp and os.path.exists(rev_fp):
-            return rev_fp
-        return item_paths.review_path(item.file_path, item.is_sequence, self.source_folder,
-                                      item.preset_data)
 
     def perform_rename_to_label(self, selected_paths, version_regex):
         """

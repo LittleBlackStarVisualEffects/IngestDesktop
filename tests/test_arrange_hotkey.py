@@ -31,11 +31,10 @@ class TestArrangeHotkey(unittest.TestCase):
         cme = QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(10, 10), QPoint(10, 10))
         area.contextMenuEvent(cme)
 
-        arrange_actions = [act for act in captured_actions if act.text() == "Arrange"]
+        arrange_actions = [act for act in captured_actions if act.text().split("\t")[0] == "Arrange"]
         self.assertEqual(len(arrange_actions), 1)
-        arrange_action = arrange_actions[0]
-
-        self.assertEqual(arrange_action.shortcut().toString(), "Alt+A")
+        # the menu shows the hotkey (handled by the canvas key filter, see below)
+        self.assertEqual(arrange_actions[0].text(), "Arrange\tAlt+A")
 
     def test_arrange_hotkey_event(self):
         model = ImageTableModel()

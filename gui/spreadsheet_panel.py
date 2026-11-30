@@ -34,8 +34,12 @@ class ScalingDelegate(QStyledItemDelegate):
             from PySide6.QtWidgets import QTableView
             tv = option.widget
             if isinstance(tv, QTableView):
-                h = tv.verticalHeader().defaultSectionSize()
-                gap = h // 2
+                # the gap is the extra height the row got (_apply_row_heights); a row that
+                # has not got it (yet) draws no gap instead of squeezing its content
+                gap = max(0, option.rect.height() - tv.verticalHeader().defaultSectionSize())
+            else:
+                gap = 0
+            if gap:
                 # Draw gap background
                 from PySide6.QtGui import QColor
                 painter.fillRect(option.rect.x(), option.rect.y(), option.rect.width(), gap, QColor("#111111"))
@@ -69,7 +73,8 @@ class ScalingDelegate(QStyledItemDelegate):
             from PySide6.QtWidgets import QTableView
             h = 40 # Default
             if isinstance(option.widget, QTableView):
-                h = option.widget.rowHeight(index.row())
+                # the content height (a group's first row is taller only by its gap)
+                h = option.widget.verticalHeader().defaultSectionSize()
             
             if h > 0 and pixmap.height() > 0:
                 aspect = pixmap.width() / pixmap.height()
@@ -238,6 +243,13 @@ class SpreadsheetPanel(QWidget):
     def _setup_standard_view(self):
         if not self.standard_model: return
         self.table.setModel(self.standard_model)
+        # Grouping / sorting / added or removed rows change which rows start a group:
+        # set the row heights again afterwards (once per burst of changes)
+        if getattr(self, "_heights_model", None) is not self.standard_model:
+            self._heights_model = self.standard_model
+            for sig in (self.standard_model.modelReset, self.standard_model.layoutChanged,
+                        self.standard_model.rowsInserted, self.standard_model.rowsRemoved):
+                sig.connect(self._schedule_row_heights)
         # Selection model might have changed
         self.table.selectionModel().selectionChanged.connect(lambda s, d: self.update_filtering())
         self.table.selectionModel().selectionChanged.connect(lambda s, d: self.selectionChanged.emit())
@@ -355,6 +367,14 @@ class SpreadsheetPanel(QWidget):
         self.table.resizeColumnToContents(1)
         self._apply_row_heights()
 
+    def _schedule_row_heights(self, *args):
+        if not hasattr(self, "_row_heights_timer"):
+            from PySide6.QtCore import QTimer
+            self._row_heights_timer = QTimer(self)
+            self._row_heights_timer.setSingleShot(True)
+            self._row_heights_timer.timeout.connect(self._apply_row_heights)
+        self._row_heights_timer.start(0)
+
     def _apply_row_heights(self):
         model = self.table.model()
         if not model or self._is_csv_mode: return
@@ -407,7 +427,8 @@ class SpreadsheetPanel(QWidget):
         
         v_stack_enabled = getattr(self.table.model(), "v_stack_enabled", False)
 
-        if not selected_only and not tagged_only and not assigned_only and not age_enabled and not search_term and not ignore_strings and not v_stack_enabled and show_reviews:
+        cat_filter = bool(getattr(self.table.model(), "hidden_categories", None))
+        if not selected_only and not tagged_only and not assigned_only and not age_enabled and not search_term and not ignore_strings and not v_stack_enabled and show_reviews and not cat_filter:
             for row in range(self.table.model().rowCount()):
                 self.table.setRowHidden(row, False)
             return
@@ -446,6 +467,8 @@ class SpreadsheetPanel(QWidget):
             if search_term and not matches_search:
                 hidden = True
             if is_ignored:
+                hidden = True
+            if cat_filter and self.table.model().hidden_by_category(item):
                 hidden = True
             if not show_reviews and is_rev:
                 hidden = True
@@ -537,43 +560,35 @@ class SpreadsheetPanel(QWidget):
             if add_pair_as_main_actions(menu, sel_items, self.pair_requested.emit, self) or added:
                 menu.addSeparator()
 
-        tag_action = QAction("Enable/Disable Selected", self)
+        from gui import hotkeys as hk
+        tag_action = QAction(hk.label("Enable/Disable Selected", hk.ENABLE), self)
         tag_action.triggered.connect(lambda: self.label_action_requested.emit("tag", None))
         menu.addAction(tag_action)
         
         menu.addSeparator()
         
-        reset_action = QAction("Reset Label", self)
-        reset_action.triggered.connect(lambda: self.label_action_requested.emit("reset", None))
-        menu.addAction(reset_action)
-        
-        prefix_action = QAction("Add Prefix...", self)
-        prefix_action.triggered.connect(lambda: self.label_action_requested.emit("prefix", None))
-        menu.addAction(prefix_action)
-        
-        suffix_action = QAction("Add Suffix...", self)
-        suffix_action.triggered.connect(lambda: self.label_action_requested.emit("suffix", None))
-        menu.addAction(suffix_action)
-        
-        search_replace_action = QAction("Search and Replace...", self)
-        search_replace_action.triggered.connect(lambda: self.label_action_requested.emit("search_replace", None))
-        menu.addAction(search_replace_action)
-        
+        rename_action = QAction(hk.label("Rename...", hk.RENAME), self)
+        rename_action.triggered.connect(lambda: self.label_action_requested.emit("f2", None))
+        menu.addAction(rename_action)
+
+        from gui.label_tools_menu import add_label_tools
+        add_label_tools(menu, self.label_action_requested.emit, self)
+
         menu.addSeparator()
-        
-        trim_len_action = QAction("Trim to Length...", self)
-        trim_len_action.triggered.connect(lambda: self.label_action_requested.emit("trim_length", None))
-        menu.addAction(trim_len_action)
-        
-        trim_right_action = QAction("Trim Right...", self)
-        trim_right_action.triggered.connect(lambda: self.label_action_requested.emit("trim_right", None))
-        menu.addAction(trim_right_action)
-        
-        trim_left_action = QAction("Trim Left...", self)
-        trim_left_action.triggered.connect(lambda: self.label_action_requested.emit("trim_left", None))
-        menu.addAction(trim_left_action)
-        
-        menu.exec(self.table.viewport().mapToGlobal(pos))
+        # Inspector: every key/value of the item (only for exactly one row)
+        action_inspector = QAction(hk.label("Inspector...", hk.INSPECTOR), self)
+        rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+        one = None
+        if len(rows) == 1 and not self.btn_csv.isChecked():
+            items = getattr(self.table.model(), "items", None) or []
+            r = rows[0].row()
+            one = items[r] if 0 <= r < len(items) else None
+        action_inspector.setEnabled(one is not None)
+        if one is not None:
+            action_inspector.triggered.connect(lambda checked=False, it=one: self.label_action_requested.emit("inspector", it))
+        menu.addAction(action_inspector)
+
+        self._exec_context_menu(menu, self.table.viewport().mapToGlobal(pos))
 
     def _select_all_items_in_stack(self, item):
         model = self.table.model()
@@ -592,6 +607,10 @@ class SpreadsheetPanel(QWidget):
                 selection.select(index_first, index_last)
                 
         selection_model.select(selection, QItemSelectionModel.ClearAndSelect)
+
+    def _exec_context_menu(self, menu, global_pos):
+        """Show the row context menu (separate so tests can capture it without a popup)."""
+        menu.exec(global_pos)
 
     def _on_header_context_menu(self, pos):
         menu = QMenu(self.window())

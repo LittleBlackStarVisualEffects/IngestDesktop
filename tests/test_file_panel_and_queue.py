@@ -36,9 +36,8 @@ class TestFilePanelAndQueue(unittest.TestCase):
         dialog.chk_selected_only.setChecked(True)
         self.assertEqual(dialog.proxy.rowCount(), 1)
         
-        # Verify row 0 in proxy corresponds to item1
-        source_row0 = dialog.proxy.mapToSource(dialog.proxy.index(0, 0)).row()
-        self.assertEqual(win.model.items[source_row0], item1)
+        # Verify row 0 of the queue is item1
+        self.assertIs(dialog.queue.item_at(0), item1)
 
         win.close()
 

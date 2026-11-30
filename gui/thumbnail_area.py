@@ -128,16 +128,23 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
             line.setStyleSheet("color: #444444; margin: 2px;")
             layout.addWidget(line)
 
-        self.btn_show_text = QPushButton("Show Text")
+        self.btn_show_text = QPushButton("Text")
         self.btn_show_text.setCheckable(True)
         self.btn_show_text.setChecked(True)
         self.btn_show_text.clicked.connect(self._on_show_text_toggled)
+
+        # Item Info (the hover text) drawn right of each item
+        self.btn_show_info = QPushButton("Info")
+        self.btn_show_info.setCheckable(True)
+        self.btn_show_info.setChecked(False)
+        self.btn_show_info.clicked.connect(self._on_show_info_toggled)
 
         self.controls_layout.addWidget(self.btn_frame_all)
         self.controls_layout.addWidget(self.btn_frame_sel)
         add_v_line(self.controls_layout)
         
         self.controls_layout.addWidget(self.btn_show_text)
+        self.controls_layout.addWidget(self.btn_show_info)
         # Frames around items; off = only selected items get their frame
         self.btn_show_frames = QPushButton("Show Frames")
         self.btn_show_frames.setCheckable(True)
@@ -207,12 +214,22 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         self.view.setScene(self.scene)
         self.scene.show_labels = True
         self.scene.show_frames = True
+        self.scene.show_info = False
+        self.scene.info_align = "Top"
         self.scene.selectionChanged.connect(self._on_scene_selection_changed)
         self.scene.changed.connect(lambda rects: self.update_video_overlay_geometry())
         self.view.setBackgroundBrush(QColor(theme.CANVAS))
         self.view.setDragMode(QGraphicsView.RubberBandDrag)
         self.view.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
         self.view.setResizeAnchor(QGraphicsView.NoAnchor)
+        # hover to play: resting on an item for the tooltip time plays it (gui/canvas/video.py)
+        from gui.tooltips import TOOLTIP_DELAY_MS
+        self._hover_thumb = None
+        self._hover_candidate = None
+        self._hover_timer = QTimer(self)
+        self._hover_timer.setSingleShot(True)
+        self._hover_timer.setInterval(TOOLTIP_DELAY_MS // 2)  # half the tooltip time
+        self._hover_timer.timeout.connect(self._on_hover_timeout)
         self.view.viewport().installEventFilter(self)
         self.view.installEventFilter(self) # For key logic
         self.view.setMouseTracking(True)
@@ -405,7 +422,8 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         self.schedule_stats_update()
 
     def update_label_validator(self, regex_str):
-        # Temporarily disabled per user request
+        # No keystroke validator (it got in the way while typing): the label is checked
+        # when it is committed, in ImageTableModel.label_allowed().
         pass
 
     def _update_paste_button_state(self):
@@ -429,7 +447,53 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
             return it
         return None
 
+    # -- hover to play (Player: Stop / Selected) --------------------------------
+    def _thumb_under(self, view_pos):
+        it = self._item_at(view_pos)
+        while it is not None and not isinstance(it, ThumbnailItem):
+            it = it.parentItem()
+        return it
+
+    def _track_hover(self, source, event):
+        """Mouse resting on an item for the tooltip time plays it (Player: Stop / Selected)."""
+        if source is not self.view.viewport() or getattr(self, "player_mode", "stop") == "all":
+            return
+        t = event.type()
+        if t == QEvent.Leave:
+            self._hover_timer.stop()
+            self._hover_candidate = None
+            self._set_hover_thumb(None)
+            return
+        if t != QEvent.MouseMove or event.buttons():
+            if t in (QEvent.MouseButtonPress, QEvent.Wheel):
+                self._hover_timer.stop()  # clicking / zooming is not resting on an item
+            return
+        thumb = self._thumb_under(event.position().toPoint())
+        if thumb is not self._hover_candidate:
+            self._hover_candidate = thumb
+            self._hover_timer.stop()
+            if thumb is not None:
+                self._hover_timer.start()
+        if self._hover_thumb is not None and thumb is not self._hover_thumb:
+            self._set_hover_thumb(None)
+
+    def _on_hover_timeout(self):
+        thumb = self._hover_candidate
+        if thumb is None or not thumb.isVisible() or getattr(self, "player_mode", "stop") == "all":
+            return
+        path = self.find_media_path(thumb.data)
+        if path and os.path.exists(path):
+            self._set_hover_thumb(thumb)
+
+    def _set_hover_thumb(self, thumb):
+        if thumb is self._hover_thumb:
+            return
+        self._hover_thumb = thumb
+        self.update_video_overlay_geometry()
+
     def eventFilter(self, source, event):
+        if not self._draw_mode_active and hasattr(self, "_hover_timer"):
+            self._track_hover(source, event)
         if self._draw_mode_active:
             if event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseMove, QEvent.MouseButtonDblClick, QEvent.Wheel):
                 if source in (self.view, self.view.viewport()):
@@ -773,7 +837,7 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         # Calculate scene position of the first line
         label_top_scene = item.get_label_top()
         # Map center of the first line to view
-        scene_pt = item.mapToScene(QPointF(item.boundingRect().width() / 2, label_top_scene))
+        scene_pt = item.mapToScene(QPointF((item.size + 20) / 2, label_top_scene))
         view_pt = self.view.mapFromScene(scene_pt)
         
         self.inline_editor.setText(item.data.label)
@@ -875,6 +939,72 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         self.scene.show_labels = checked
         self.scene.update()
 
+    def _on_show_info_toggled(self, checked):
+        """Info button clicked: show/hide the Item Info text and make room for it."""
+        self.set_show_info(checked, shift=True)
+
+    def set_show_info(self, checked, shift=False):
+        """Show the Item Info text right of the items.
+
+        shift=True moves the items sideways so the text has room: every item is pushed
+        right by the info width of the columns left of it (and back when turned off),
+        so the arrangement is kept. shift=False only switches the drawing (restoring a
+        saved layout that already has the room)."""
+        checked = bool(checked)
+        if self.btn_show_info.isChecked() != checked:
+            self.btn_show_info.setChecked(checked)
+        if bool(getattr(self.scene, "show_info", False)) == checked:
+            return
+        thumbs = list(getattr(self, "item_to_thumb", {}).values())
+        for t in thumbs:
+            t.prepareGeometryChange()
+        self.scene.show_info = checked
+        if shift and thumbs:
+            self._shift_for_info(thumbs, 1 if checked else -1)
+        for t in thumbs:
+            t.update()
+        if hasattr(self, "_grow_scene_rect"):
+            self._grow_scene_rect()
+        self.scene.update()
+        self.view.viewport().update()
+        if hasattr(self, "update_video_overlay_geometry"):
+            self.update_video_overlay_geometry()
+
+    def _shift_for_info(self, thumbs, direction):
+        from gui.canvas.thumbnail_item import info_width
+        cols = sorted({round(t.pos().x()) for t in thumbs})
+        uniq = []
+        for x in cols:  # items within 1px are one column
+            if not uniq or x - uniq[-1] > 1:
+                uniq.append(x)
+
+        def col_of(t):
+            x = round(t.pos().x())
+            return max(i for i, u in enumerate(uniq) if u <= x + 1)
+
+        widest = [0.0] * len(uniq)
+        for t in thumbs:
+            c = col_of(t)
+            widest[c] = max(widest[c], info_width(getattr(t, "size", 150)))
+        offset, acc = [], 0.0
+        for w in widest:
+            offset.append(acc)
+            acc += w
+        for t in thumbs:
+            dx = direction * offset[col_of(t)]
+            if not dx:
+                continue
+            x, y = t.pos().x() + dx, t.pos().y()
+            t.setPos(x, y)
+            t.data.position = (x, y)
+            key = self._get_item_key(t.data) if hasattr(self, "_get_item_key") else None
+            if key and hasattr(self, "item_positions"):
+                self.item_positions[key] = (x, y)
+
+    def set_info_align(self, align):
+        self.scene.info_align = align if align in ("Top", "Center", "Bottom") else "Top"
+        self.scene.update()
+
     def resizeEvent(self, event):
         self.update_zoom_indicator()
         super().resizeEvent(event)
@@ -882,11 +1012,12 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
     def contextMenuEvent(self, event):
         menu = QMenu(self.window())
         
-        add_note_action = QAction("Add Text Note", self)
+        from gui import hotkeys as hk
+        add_note_action = QAction(hk.label("Add Text Note", hk.ADD_NOTE), self)
         add_note_action.triggered.connect(self.add_text_note)
         menu.addAction(add_note_action)
         
-        add_backdrop_action = QAction("Add Backdrop", self)
+        add_backdrop_action = QAction(hk.label("Add Backdrop", hk.ADD_BACKDROP), self)
         add_backdrop_action.triggered.connect(self.add_backdrop)
         menu.addAction(add_backdrop_action)
 
@@ -930,58 +1061,46 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
 
         menu.addSeparator()
         
-        tag_action = QAction("Enable/Disable Selected", self)
+        tag_action = QAction(hk.label("Enable/Disable Selected", hk.ENABLE), self)
         tag_action.triggered.connect(self.tag_toggle_requested.emit)
         menu.addAction(tag_action)
         
         menu.addSeparator()
-        action_seq_rename = QAction("Sequence Rename...", self)
-        action_seq_rename.triggered.connect(self._on_sequence_rename)
-        # Enable only if something is selected
-        action_seq_rename.setEnabled(bool(self.scene.selectedItems()))
-        menu.addAction(action_seq_rename)
-        
+        # Rename = what F2 does: one item -> edit its texts, several -> Sequence Rename
+        action_rename = QAction(hk.label("Rename...", hk.RENAME), self)
+        action_rename.triggered.connect(lambda: self.label_action_requested.emit("f2", None))
+        action_rename.setEnabled(any(isinstance(it, ThumbnailItem) for it in self.scene.selectedItems()))
+        menu.addAction(action_rename)
+        from gui.label_tools_menu import add_label_tools
+        add_label_tools(menu, self.label_action_requested.emit, self,
+                        sequence_rename=self._on_sequence_rename,
+                        enabled=bool(self.scene.selectedItems()))
         # Add OS Open action
-        action_os_open = QAction("OS Open", self)
-        action_os_open.setShortcut("Ctrl+O")
+        action_os_open = QAction(hk.label("OS Open", hk.OS_OPEN), self)
         action_os_open.triggered.connect(self._on_action_os_open)
         # Filter for ThumbnailItems
         selected = self.scene.selectedItems()
         target_items = [it for it in selected if isinstance(it, ThumbnailItem)]
         action_os_open.setEnabled(bool(target_items))
         menu.addAction(action_os_open)
+
+        # Inspector: every key/value of the item (only for exactly one item)
+        action_inspector = QAction(hk.label("Inspector...", hk.INSPECTOR), self)
+        action_inspector.setEnabled(len(target_items) == 1)
+        if len(target_items) == 1:
+            one = target_items[0].data
+            action_inspector.triggered.connect(lambda checked=False, it=one: self.label_action_requested.emit("inspector", it))
+        menu.addAction(action_inspector)
         
         menu.addSeparator()
-        reset_action = QAction("Reset Label", self)
-        reset_action.triggered.connect(lambda: self.label_action_requested.emit("reset", None))
-        menu.addAction(reset_action)
-        prefix_action = QAction("Add Prefix...", self)
-        prefix_action.triggered.connect(lambda: self.label_action_requested.emit("prefix", None))
-        menu.addAction(prefix_action)
-        suffix_action = QAction("Add Suffix...", self)
-        suffix_action.triggered.connect(lambda: self.label_action_requested.emit("suffix", None))
-        menu.addAction(suffix_action)
-        
-        search_replace_action = QAction("Search and Replace...", self)
-        search_replace_action.triggered.connect(lambda: self.label_action_requested.emit("search_replace", None))
-        menu.addAction(search_replace_action)
-        
-        menu.addSeparator()
-        trim_len_action = QAction("Trim to Length...", self)
-        trim_len_action.triggered.connect(lambda: self.label_action_requested.emit("trim_length", None))
-        menu.addAction(trim_len_action)
-        
-        trim_right_action = QAction("Trim Right...", self)
-        trim_right_action.triggered.connect(lambda: self.label_action_requested.emit("trim_right", None))
-        menu.addAction(trim_right_action)
-        
-        trim_left_action = QAction("Trim Left...", self)
-        trim_left_action.triggered.connect(lambda: self.label_action_requested.emit("trim_left", None))
-        menu.addAction(trim_left_action)
-        
-        menu.addSeparator()
-        arrange_action = QAction("Arrange", self)
-        arrange_action.setShortcut("Alt+A")
+        frame_all_action = QAction(hk.label("Frame All", hk.FRAME_ALL), self)
+        frame_all_action.triggered.connect(self.frame_all)
+        menu.addAction(frame_all_action)
+        frame_sel_action = QAction(hk.label("Frame Selection", hk.FRAME_SELECTION), self)
+        frame_sel_action.triggered.connect(self.frame_selection)
+        frame_sel_action.setEnabled(bool(self.scene.selectedItems()))
+        menu.addAction(frame_sel_action)
+        arrange_action = QAction(hk.label("Arrange", hk.ARRANGE), self)
         arrange_action.triggered.connect(lambda: self._on_arrange("grid"))
         menu.addAction(arrange_action)
         
@@ -1006,7 +1125,22 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
                     print(f"Error opening review video: {e}")
             open_review_action.triggered.connect(_open_video)
             menu.addAction(open_review_action)
-            
+
+        # vfx-transcode tuner on this item: tune the review look on the real footage
+        vfx_path = getattr(self.model, "vfxtranscode", "") if self.model else ""
+        if len(selected_thumbs) == 1 and vfx_path and getattr(selected_thumbs[0], "data", None) is not None:
+            src = getattr(selected_thumbs[0].data, "file_path", "")
+            if src:
+                tuner_action = QAction("Open in vfx-transcode Tuner", self)
+
+                def _open_tuner(checked=False, path=src):
+                    from logic import vfx_transcode
+                    problem = vfx_transcode.open_tuner(vfx_path, path)
+                    if problem:
+                        print(problem)
+                tuner_action.triggered.connect(_open_tuner)
+                menu.addAction(tuner_action)
+
         if len(selected_thumbs) == 1 and self.model:
             thumb_item = selected_thumbs[0]
             item = thumb_item.data

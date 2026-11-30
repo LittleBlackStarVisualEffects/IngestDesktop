@@ -10,7 +10,9 @@ Files (all next to the application, never relative to the current directory):
   session.json                Window and panel state (geometry, splitters,
                               filters, last folder, recent folders, AYON
                               selection, active preset). Saved often.
-  install.json                Per-machine paths and credentials (unchanged).
+  install.json                Per-machine paths and settings - never credentials.
+  secrets.json                Credentials only (SECRET_KEYS: AYON / Ftrack API keys).
+                              Both files are git-ignored; see load_install / save_install.
 
 In memory everything stays one flat dict (`self.config`) with the same key names
 as before, so existing code keeps working; this module only decides which file a
@@ -25,156 +27,17 @@ import tempfile
 
 FORMAT_VERSION = 2
 
-_THUMB_SCALE = r"scale=if(gte(iw\,ih)\,min({prefs_highres_thumb_size}\,iw)\,-4):if(lt(iw\,ih)\,min({prefs_highres_thumb_size}\,ih)\,-4)"
-DEFAULT_CMD_STILLS = '{ffmpeg} -i "{filename}" -vf "' + _THUMB_SCALE + '" -y "{prefs_thumb_path}"'
-DEFAULT_CMD_VIDEOS = ('{ffmpeg} -ss {metadata.thumbnail_time} -i "{filename}" -vframes 1 -vf "'
-                      + _THUMB_SCALE + '" -y "{prefs_thumb_path}"')
-DEFAULT_CMD_SEQUENCES = '{ffmpeg} -i "{metadata.seq_thumbnail_path}" -vf "' + _THUMB_SCALE + '" -y "{prefs_thumb_path}"'
+from logic import schema
+from logic.schema import DEFAULT_CMD_STILLS, DEFAULT_CMD_VIDEOS, DEFAULT_CMD_SEQUENCES  # noqa: F401
 
-# Preference sections = Preferences dialog tabs. key -> default
-PREFERENCES = {
-    "General": {
-        "default_scan_folder": "",
-        "age_source": "Modification Date",
-        "detect_sequences": True,
-        "version_collision": "fail",
-        "create_ingest_report": True,
-        "timezone_offset_a": "+00:00",
-        "timezone_offset_b": "+00:00",
-        "play_sounds": False,
-    },
-    "AYON": {
-        "ayon_project": "",
-        "product_name": "{label}",
-        "product_name_camel": True,
-        "duplicate_identity": "{ayon_path_val}{prod_name}{variant}{item.version}",
-        "ayon_csv_ingest_folder": "/edit/csvingest",
-        "ayon_csv_ingest_task": "csvingest",
-        "ayon_csv_preset": "Default",
-        "ayon_ignore_validators": True,
-        "ayon_ingest_check": True,
-        "get_ayon_thumbnails": True,
-        "ayon_version_status": "Pending Review",
-        "set_version_status_after_check": True,
-        "set_product_status_after_check": True,
-        "set_task_status_after_check": True,
-        "set_neighbour_status_after_check": False,
-        "neighbour_task_name": "comp",
-        "neighbour_task_status": "Ready to start",
-    },
-    "AYON Items": {
-        "ayon_item_task_type_priority": "Compositing Editing",
-        "ayon_item_task_name_priority": "comp",
-        "ayon_item_product_type_priority": "review render plate",
-        "ayon_item_product_name_priority": "main",
-        "ayon_item_product_version": "Max Version",
-        "ayon_item_product_version_status": "",
-        "ayon_item_repre_priority_extension": "mp4 mov png",
-        "ayon_item_label": "{folder_name}/{task_name}/{product_name} v{version}",
-        "item_info_ayon": "",
-    },
-    "Auto-Assign": {
-        "version_parse": "File Name Only",
-        "version_regex": r"([._]v|v)(\d+)",
-        "version_repl": "",
-        "folder_parse": "File Name Only",
-        "folder_regex": r"^([^_]*_[^_]*)_.*$",
-        "folder_repl": "",
-        "folder_capitalization": "Keep Original",
-        "task_parse": "File Name Only",
-        "task_regex": r"^[^_]*_[^_]*_([^_]*).*$",
-        "task_repl": "",
-        "task_capitalization": "Keep Original",
-        "fixed_task_name_enabled": False,
-        "fixed_task_name": "",
-        "variant_parse": "File Name Only",
-        "variant_regex": r"^[^_]*_[^_]*_[^_]*_([^_]*).*$",
-        "variant_repl": "",
-        "variant_capitalization": "Keep Original",
-        "sequence_parse": "File Name Only",
-        "sequence_regex": r"^[^_]*_([^_]*)_[^_]*.*$",
-        "sequence_repl": "",
-        "sequence_capitalization": "Keep Original",
-        "episode_parse": "File Name Only",
-        "episode_regex": r"^[^_]*_([^_]*)_[^_]*.*$",
-        "episode_repl": "",
-        "episode_capitalization": "Keep Original",
-        "auto_assign_multi_match": False,
-        "auto_assign_fallback_task": False,
-    },
-    "CSV": {
-        "csv_delimiter": ",",
-        "csv_quotechar": '"',
-        "csv_columns": "File Path={file_path}\nAYON Path={ayon_path}\nProduct Name={product_name}\nVariant={variant}\nVersion={version}",
-    },
-    "Conversions": {
-        "run_thumb_after_scan": False,
-        "run_review_after_scan": False,
-        "skip_existing_thumbs": True,
-        "skip_existing_reviews": True,
-        "default_fps": 25.0,
-        "use_fps_from_metadata": True,
-        "seq_thumb_frame": "Middle",
-        "thumb_size": 512,
-        "thumb_location": "Relative to Source Folder",
-        "thumb_location_path": "_thumbs",
-        "thumb_suffix": "_thumbnail",
-        "thumb_format": ".jpg",
-        "thumb_quality": 80,
-        "cmd_stills": DEFAULT_CMD_STILLS,
-        "cmd_videos": DEFAULT_CMD_VIDEOS,
-        "cmd_sequences": DEFAULT_CMD_SEQUENCES,
-        "timeout_seconds": 6,
-    },
-    "Pairing": {
-        # existing thumbnails / review movies linked to footage by name (logic/pairing.py)
-        "pair_existing_media": True,
-        "pair_name_mode": "same",          # "same" | "suffix" (allow a suffix after the same name)
-        "pair_review_folder": "_review",   # other-folder reviews need this text in their path
-        "pair_thumb_folder": "_thumb",     # other-folder thumbnails need this text in their path
-        "pair_max_reviews": 1,
-    },
-    "Clipboard": {
-        "clip_temp_root": "",
-        "clip_folder_template": "IngestDesktop_{yy}{mm}{dd}",
-        "clip_file_prefix": "clipboard",
-        "clip_file_counter": 3,
-    },
-    "GUI": {
-        "default_columns": 12,
-        "default_text_size": 10,
-        "default_thumb_size": 150,
-        "label_allowed_chars": "^[a-zA-Z0-9_\\-\\.\\s]*$",
-        "disable_inline_video": False,
-        "edge_swipe_panels": True,
-        "drawing_cache_location": "relative to source folder",
-        "drawing_cache_path": "_drawcache",
-        "item_info_generic": "",
-    },
-    "Presets": {
-        "presets": {},
-        "extensions": {},
-        "item_info_stills": "",
-        "item_info_sequences": "",
-        "item_info_videos": "",
-        "item_info_other": "",
-        "stills_start_frame": 1001,
-        "stills_end_frame": 1001,
-        "stills_thumb_same": True,
-        "video_start_from_tc": False,
-        "video_start_frame": 1001,
-    },
-    "Grouping": {
-        "group_by": "{folder_name}{task_name}{variant}{version}",
-        "group_do_not_export_missing_repres": True,
-        "group_definitions": [],
-        "review_representations": ["mp4", "mov", "webm", "mxf"],
-    },
-}
+# Preference sections = Preferences dialog tabs. key -> default.
+# Built from logic/schema.py, the one table that describes every preference.
+PREFERENCES = schema.preferences_by_section()
 
 # Window / panel state: saved to session.json, never into presets.
 SESSION = {
     "active_preset": "",
+    "prefs_view_level": "All",   # Preferences: Basic / Advanced / All (gui/prefs_filter.py)
     "geometry": None,
     "h_splitter": None,
     "v_splitter": None,
@@ -198,18 +61,24 @@ SESSION = {
     "filter_sequences": True,
     "filter_v_stack": False,
     "filter_toggles": {},
+    "filter_hidden_categories": [],  # File panel category toggles that are off
     "check_duplicates": True,
     "check_versions": True,
     "player_mode": "stop",
     "thumbnails_show_text": True,
+    "thumbnails_show_info": False,
     "thumbnails_show_frames": True,
     "show_reviews": True,
     "log_height": 200,          # log panel height (drag its top edge)
     "log_verbosity": "verbose",  # minimal | normal | verbose (log context menu)
     # "footage|review" pairs the user unpaired (a rescan does not pair them again)
     "unpaired_reviews": [],
+    # "footage|thumbnail" pairs the user unpaired (a rescan does not pair them again)
+    "unpaired_thumbnails": [],
     # "main|review" pairs made by hand ("Pair" / "Pair as main"); a rescan keeps them
     "manual_pairs": [],
+    # "footage|thumbnail" set by hand (File panel > Set as Thumbnail); a rescan keeps them
+    "manual_thumbnails": [],
 }
 
 # Keys that belong to install.json (per machine). Listed so they are never
@@ -220,8 +89,53 @@ INSTALL_KEYS = {
     "per_project_logging", "ayon_thumbnails_cache", "ftrack_server", "ftrack_api_user",
     "ftrack_api_key", "deadline_job_name", "deadline_department", "deadline_pool",
     "deadline_secondary_pool", "deadline_group", "deadline_priority", "deadline_machine_limit",
-    "deadline_concurrent_tasks", "sessions_folder", "load_last_session",
+    "deadline_concurrent_tasks", "sessions_folder", "load_last_session", "allow_python_repl",
 }
+
+# Credentials: kept in secrets.json only, never in install.json, config.json, presets
+# or project files.
+SECRET_KEYS = ("ayon_api_key", "ftrack_api_key")
+
+
+def load_install(folder):
+    """Read install.json + secrets.json from `folder` -> (one flat dict, needs_save).
+
+    secrets.json wins for SECRET_KEYS. needs_save is True when the files should be
+    rewritten in the split layout: credentials found in install.json (they are moved
+    to secrets.json), or other keys found in secrets.json (an old whole-file
+    secrets.json - those keys move to install.json unless install.json has them)."""
+    install = read_json(os.path.join(folder, "install.json"))
+    secrets = read_json(os.path.join(folder, "secrets.json"))
+    install = install if isinstance(install, dict) else {}
+    secrets = secrets if isinstance(secrets, dict) else {}
+    merged = {k: v for k, v in install.items() if k not in SECRET_KEYS}
+    for k, v in secrets.items():  # old whole-file secrets.json: fill what install.json lacks
+        if k not in SECRET_KEYS and k not in merged:
+            merged[k] = v
+    for k in SECRET_KEYS:
+        val = secrets.get(k) or install.get(k)
+        if val:
+            merged[k] = val
+    needs_save = (any(k in install for k in SECRET_KEYS)
+                  or any(k not in SECRET_KEYS for k in secrets))
+    return merged, needs_save
+
+
+def split_install(data):
+    """(install part, secrets part) of the flat dict."""
+    data = data or {}
+    return ({k: v for k, v in data.items() if k not in SECRET_KEYS},
+            {k: data[k] for k in SECRET_KEYS if data.get(k)})
+
+
+def save_install(folder, data):
+    """Write the flat dict back: credentials to secrets.json, the rest to install.json."""
+    install, secrets = split_install(data)
+    write_json_atomic(os.path.join(folder, "install.json"), install)
+    secrets_path = os.path.join(folder, "secrets.json")
+    if secrets or os.path.exists(secrets_path):
+        write_json_atomic(secrets_path, secrets)
+
 
 # Old key -> new key (values are moved on load)
 RENAMED = {
@@ -231,7 +145,8 @@ RENAMED = {
     "last_ayon_project": "ayon_project",
 }
 # Keys that are no longer used anywhere
-REMOVED = {"low_res_size", "thumbnails_per_row", "ayon_play_sound_on_finish", "format"}
+REMOVED = {"low_res_size", "thumbnails_per_row", "ayon_play_sound_on_finish", "format",
+           "review_representations"}  # replaced by review_extensions (default .mp4 only)
 
 KEY_SECTION = {k: sec for sec, keys in PREFERENCES.items() for k in keys}
 

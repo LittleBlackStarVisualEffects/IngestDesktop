@@ -6,7 +6,7 @@ Welcome to the user guide for **IngestDesktop**, a desktop application designed 
 
 ## 🚀 Quickstart Guide
 
-Get up and running with IngestDesktop in four 9 steps.
+Get up and running with IngestDesktop in 9 steps.
 
 ![Quickstart Pipeline Infographic](resources/ID_ss01.png)
 
@@ -22,24 +22,24 @@ IngestDesktop can be configured to do two conversions for every item found in th
 By default, IngestDesktop skips the processing of existing files. Video files playable by ffplay can be played directly at the Thumbnail view; use Play control toggle to play all, selected or no videos.
 
 ### 4. Assigning AYON Folder and Task
-IngestDesktop connects to AYON server, and offers user to assign the folder & taks by doubleclicking item from the list. Another option relies on naming convention, you can use regular expressions to parse file names and auto assign AYON folder and task by name.
-The AYON panel also shows list of produucts and thheir representations.
+IngestDesktop connects to AYON server, and offers user to assign the folder & task by doubleclicking item from the list. Another option relies on naming convention, you can use regular expressions to parse file names and auto assign AYON folder and task by name.
+The AYON panel also shows list of products and their representations.
 
 ### 5. Assigning AYON Product Name from Label
-IngestDesktop initially sets the label for each item as a file name stripped of version (and file counter in case the item is an image sequence). Thumbnnail view context menu or F2 hotkey offers many ways to rename the item labels.
+IngestDesktop initially sets the label for each item as a file name stripped of version (and file counter in case the item is an image sequence). Thumbnail view context menu or F2 hotkey offers many ways to rename the item labels.
 Label is used to construct the AYON Product Name. Alternatively, user can assign already used product name pulled from AYON database by doubleclicking it.
 
 ### 6. Validating Versions
 IngestDesktop parses the version from the file name, or assigns default v1. Version can be user edited in the Spreadsheet view. Version check is performed before sending files to AYON, or by user pressing the Version Check & Fix button.
 
 ### 7. Marking items for ingest
-User can mark the items to be enabled or disabled, to control which items will be send to AYON. Hotkey Ctrl+D
+User can mark the items to be enabled or disabled, to control which items will be sent to AYON. Hotkey Ctrl+D
 
 ### 8. Publish Files
 Publish AYON local button creates CSV file for AYON Traypublisher, checks versions and duplicities, and publishes enabled items.
 
 ### 9. Log, Status change and Report after Publish.
 After publishing, IngestDesktop reloads the AYON panel, and checks that every row in the CSV spreadsheet is present in the AYON database.
-Cuccesful publishes are marked with green corner in the Thumbnail view and check mark in the File panel. There is also Ingest Status column in the Spreadsheet view.
+Successful publishes are marked with green corner in the Thumbnail view and check mark in the File panel. There is also Ingest Status column in the Spreadsheet view.
 The result is logged to CSV file. You can optionally set the status of the published version in AYON. Another feature is Neighbour Task Status: for example, after ingesting a CG render, you might want to set the compositing task status to "Ready to Start".
 IngestDesktop can also generate simple PDF with ingest report.

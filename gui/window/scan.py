@@ -123,6 +123,8 @@ class ScanMixin:
         self.scanner.metadata_done.connect(
             lambda scanner=scanner: self._start_post_scan_work(list(getattr(self, "_last_scan_items", [])))
             if scanner is self.scanner else None)
+        self.scanner.metadata_done.connect(
+            lambda scanner=scanner: self._redo_auto_layout() if scanner is self.scanner else None)
         self.scanner.item_updated.connect(self.model.update_item)
         self.scanner.status_text.connect(lambda txt: self.statusBar().showMessage(txt))
         self.scanner.log.connect(self.log_message)
@@ -151,8 +153,38 @@ class ScanMixin:
         self._last_scan_items = list(new_items)
         self.model.add_items(new_items)
         self._update_grouping_and_inheritance()
+        self._show_reviews_if_only_reviews()
         if not getattr(self, "_rescan_same_folder", False):
-            self.thumb_area.frame_all()
+            # initial layout: a grid filling the visible canvas (redone when the sizes are known)
+            self._auto_layout_pending = True
+            self.thumb_area.auto_layout()
+
+    def _redo_auto_layout(self):
+        """Metadata (image sizes) arrived: lay the fresh scan out again with the real shapes,
+        unless something was moved by hand meanwhile."""
+        if not getattr(self, "_auto_layout_pending", False):
+            return
+        self._auto_layout_pending = False
+        if any(getattr(t, "is_manually_moved", False) for t in self.thumb_area.item_to_thumb.values()):
+            return
+        self.thumb_area.auto_layout()
+
+    def _show_reviews_if_only_reviews(self):
+        """Every scanned item is a review (e.g. a folder of .mov files): with the Show
+        Reviews toggles off nothing would be visible, so turn them on in all panels.
+        Returns True when it did."""
+        items = list(getattr(self.model, "all_items", self.model.items) or [])
+        if not items or not all(getattr(it, "is_review", False) for it in items):
+            return False
+        toggles = [getattr(getattr(self, name, None), "btn_show_reviews", None)
+                   for name in ("thumb_area", "filter_panel", "spreadsheet")]
+        turned = [b for b in toggles if b is not None and not b.isChecked()]
+        self.show_reviews = True  # no "select all reviews" (that is for a click on the toggle)
+        for b in turned:
+            b.setChecked(True)  # each panel reacts to its own toggle
+        if turned:
+            self.log_message(f"All {len(items)} items are reviews - Show Reviews turned on.", "info")
+        return bool(turned)
 
 
     def rescan_current(self):
@@ -267,6 +299,7 @@ class ScanMixin:
             link_pairs_from_metadata(self.model.items)
             self.model.order_pairs()
             self._update_grouping_and_inheritance()
+            self._show_reviews_if_only_reviews()
             self.log_message(f"Rescan complete. Added {len(new_items)} new items.", "success")
         else:
             self.log_message("Rescan complete. No new items found.")
@@ -310,6 +343,15 @@ class ScanMixin:
             subprocess.run(['explorer', folder])
         else:
             QMessageBox.warning(self, "Reveal in Filesystem", "No valid source folder selected or folder does not exist.")
+
+    def _on_categories_changed(self, hidden):
+        """File panel category toggles: the other panels and the CSV follow."""
+        self.spreadsheet.update_filtering()
+        self.thumb_area.rearrange_items()
+        if hasattr(self, "csv_preview_model"):
+            self.csv_preview_model._refresh_data()
+        self.config["filter_hidden_categories"] = list(hidden)
+        self.save_config()
 
     def _on_age_filter_changed(self, value, units, enabled):
         self._age_filter_enabled = enabled

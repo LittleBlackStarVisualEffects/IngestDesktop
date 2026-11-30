@@ -212,7 +212,8 @@ class AyonMixin:
             item.ayon_task_name = task_name
             item.ayon_task_type = task_type
             item.ayon_task_assignee = assignee
-            
+            item.ayon_assigned_by = "user"  # by hand: golden, the buttons never change it
+
             item.metadata["folder_path"] = folder_path
             if task_data:
                 item.metadata["folder_name"] = task_data.get("folder_name") or task_data.get("name", "")
@@ -558,8 +559,7 @@ class AyonMixin:
                         if self.ayon_thumb_states.get(f_id) != "cached":
                             self.ayon_thumb_states[f_id] = "cached"
                             changed = True
-                        item.ayon_thumbnail = pixmap
-                        item.thumbnail = pixmap
+                        item.ayon_thumbnail = pixmap  # the item keeps its own thumbnail
                         continue
             except Exception as e:
                 print(f"Error checking/loading local thumbnail: {e}")
@@ -585,20 +585,12 @@ class AyonMixin:
             self.save_ayon_thumb_states()
 
     def _get_ayon_thumb_path(self, item):
-        """Construct a thumbnail path using AYON folder path, replacing slashes with dashes, adding suffix '_thumbAyon'."""
+        """Local copy of the AYON folder thumbnail: <AYON thumbnail cache>/<project>/<folder-path>_thumbAyon.jpg.
+        Never next to the footage (it would be scanned as footage and mixed with the
+        item's own thumbnails)."""
         import os
-        source_file = item.file_path.replace("\\", "/")
-        base_dir = os.path.dirname(source_file)
-        
-        target_dir = base_dir
-        thumb_loc = self.config.get("thumb_location", "Relative to Source Folder")
-        thumb_loc_path = self.config.get("thumb_location_path", "_thumbs")
-        
-        if thumb_loc == "Relative to Source Folder":
-            if self.model.source_folder:
-                target_dir = os.path.join(self.model.source_folder, thumb_loc_path).replace("\\", "/")
-        elif thumb_loc == "Custom":
-            target_dir = thumb_loc_path.replace("\\", "/")
+        project = self.ayon_panel.combo_project.currentText() if hasattr(self, "ayon_panel") else ""
+        target_dir = os.path.join(self._get_ayon_thumb_cache_root(), project or "_project").replace("\\", "/")
             
         # Get AYON folder path
         folder_path = "/".join(item.ayon_path.split("/")[:-1])
@@ -644,7 +636,6 @@ class AyonMixin:
                                     self.log_message(f"[Debug] Storing AYON thumbnail locally to: {local_thumb_path}", "info")
                                     with open(local_thumb_path, "wb") as f:
                                         f.write(data)
-                                    item.thumbnail = pixmap
                                 except Exception as e:
                                     print(f"Failed to save AYON thumbnail locally: {e}")
                 
@@ -879,8 +870,10 @@ class AyonMixin:
         if hasattr(self, "filter_panel") and self.filter_panel:
             self.filter_panel.refresh_views_if_active()
 
-    def perform_auto_assign(self):
-        """Automatically match scanned items to AYON paths based on leaf folder names."""
+    def perform_auto_assign(self, fuzzy=False):
+        """Match scanned items to AYON folders/tasks by their parsed names.
+        Assign button: exact matches only. Guess Assign: then the closest names for the rest
+        (popup / Auto + Ask, Preferences > Auto-Assign > Guess Matching)."""
         if not self.ayon.is_connected:
             self.log_message("AYON is not connected. Cannot auto-assign.", "error")
             return
@@ -907,11 +900,29 @@ class AyonMixin:
         multi_match = self.config.get("auto_assign_multi_match", False)
         fallback_task = self.config.get("auto_assign_fallback_task", False)
         
+        # Reviews get the assignment of their footage: a review paired by name stands for
+        # its main file (inherits its AYON path), the review movie of a group copies it
+        # from the group's footage afterwards. Neither is matched or guessed itself.
+        items_to_process, followers = self._footage_for_assign(items_to_process)
+        if followers:
+            self.log_message(f"{len(followers)} review movie(s) get the assignment of their footage.", "info")
+
+        # Assignments made by hand ("golden") are never changed by the buttons
+        golden = [it for it in items_to_process if getattr(it, "ayon_assigned_by", "") == "user"]
+        items_to_process = [it for it in items_to_process if it not in golden]
+        if golden:
+            self.log_message(f"{len(golden)} item(s) assigned by hand are kept as they are.", "info")
+        if not items_to_process:
+            self.log_message("Nothing to assign - every item in scope was assigned by hand.", "info")
+            self._copy_assignment_to_reviews(followers)
+            return
+
         count = 0
+        unmatched = {}  # (folder_name, task_name) -> [items]
         for item in items_to_process:
             # 1. Parse tags from filename
             self._parse_item_tags(item)
-            
+
             # 2. Get names for matching
             folder_name = item.metadata.get("folder_name")
             if not folder_name:
@@ -920,35 +931,147 @@ class AyonMixin:
                 from utils import apply_capitalization
                 folder_name = apply_capitalization(folder_name, self.config.get("folder_capitalization", "Keep Original"))
                 item.metadata["folder_name"] = folder_name
-            
+
             if not folder_name:
+                if fuzzy:  # Guess Assign looks at the file name / path / label too
+                    unmatched.setdefault(("", ""), []).append(item)
                 continue
-                
+
             if self.config.get("fixed_task_name_enabled", False):
                 task_name = self.config.get("fixed_task_name", "")
             else:
                 task_name = item.metadata.get("task_name")
-                
+
             match = self.ayon_panel.find_best_match(
-                folder_name, 
+                folder_name,
                 task_name=task_name,
-                multi_match=multi_match, 
+                multi_match=multi_match,
                 fallback_task=fallback_task
             )
-            
+
             if match:
-                ayon_path = f"{match['folder_path']}/{match['task_name']}"
-                if item.ayon_path != ayon_path:
-                    item.ayon_path = ayon_path
-                    item.ayon_task_name = match.get("task_name", "")
-                    item.ayon_task_type = match.get("task_type", "")
-                    item.ayon_task_assignee = match.get("assignee", "")
+                if self._assign_item_to_ayon(item, match["folder_path"], match, by="exact"):
                     count += 1
-        
-        if count:
+            elif fuzzy or not item.ayon_path:
+                # Guess Assign: unassigned items and earlier guesses are guessed (again)
+                unmatched.setdefault((folder_name, task_name or ""), []).append(item)
+
+        fuzzy_count = self._fuzzy_assign(unmatched) if (unmatched and fuzzy) else 0
+        self._copy_assignment_to_reviews(followers)
+        total = count + fuzzy_count
+
+        if total:
             # Column 14 is AYON Path
             self.model.dataChanged.emit(self.model.index(0, 14), self.model.index(len(self.model.items)-1, 14))
-            self.log_message(f"Auto-assigned {count} items based on folder name matches.", "success")
+            msg = f"Auto-assigned {count} items based on folder name matches."
+            if fuzzy_count:
+                msg += f" {fuzzy_count} more by guessing."
+            self.log_message(msg, "success")
             self._update_ayon_visuals()
         else:
             self.log_message("No automatic matches found.")
+        if unmatched and not fuzzy:
+            self.log_message(f"{sum(len(v) for v in unmatched.values())} item(s) have no exact AYON match - "
+                             "try Guess Assign.", "info")
+
+    def _footage_for_assign(self, items):
+        """(footage to match, group review movies to follow it). A review paired by name is
+        replaced by its main file; a group's review movie is set aside."""
+        out, followers = [], []
+        for it in items or []:
+            main = getattr(it, "pair_main", None)
+            if main is not None:
+                it = main
+            elif getattr(it, "is_review", False):
+                if it not in followers:
+                    followers.append(it)
+                continue
+            if it not in out:
+                out.append(it)
+        return out, followers
+
+    def _copy_assignment_to_reviews(self, followers):
+        """Group review movies take the AYON folder/task of their group's footage."""
+        n = 0
+        for movie in followers or []:
+            key = getattr(movie, "group_key", None)
+            src = next((f for f in self.model.items
+                        if f is not movie and getattr(f, "group_key", None) == key
+                        and not getattr(f, "is_review", False) and getattr(f, "ayon_path", "")), None)
+            if src is None:
+                continue
+            folder_path = src.ayon_path.rsplit("/", 1)[0]
+            task = {"name": getattr(src, "ayon_task_name", ""), "type": getattr(src, "ayon_task_type", ""),
+                    "assignee": getattr(src, "ayon_task_assignee", "")}
+            if self._assign_item_to_ayon(movie, folder_path, task,
+                                         by=getattr(src, "ayon_assigned_by", "") or "exact"):
+                n += 1
+        return n
+
+    def _assign_item_to_ayon(self, item, folder_path, task, by="exact"):
+        """Set the AYON folder/task on an item. task: match dict or AYON task dict.
+        by: who decided - "exact", "guess" or "user" (confirmed in the popup). True if it changed."""
+        t_name = task.get("task_name") or task.get("name", "")
+        ayon_path = f"{folder_path}/{t_name}"
+        if item.ayon_path == ayon_path:
+            if getattr(item, "ayon_assigned_by", "") != "user":
+                item.ayon_assigned_by = by  # same place, but now confirmed / matched exactly
+            return False
+        item.ayon_assigned_by = by
+        assignee = task.get("assignee")
+        if assignee is None:
+            assignee = ", ".join(task.get("assignees", []) or [])
+        item.ayon_path = ayon_path
+        item.ayon_task_name = t_name
+        item.ayon_task_type = task.get("task_type") or task.get("type", "")
+        item.ayon_task_assignee = assignee
+        return True
+
+    def _fuzzy_assign(self, unmatched):
+        """Guess Assign for the items without an exact AYON match (logic/guess_assign.py).
+
+        Every item gets one row in the "Guess AYON Folder and Task" window. Preference
+        auto_assign_fuzzy: Ask (the window) / Auto + Ask (clear winners are assigned first,
+        the window shows the rest). The rules used are remembered in the config.
+        Returns how many items were assigned."""
+        from logic import guess_assign as ga
+        from logic.fuzzy_match import is_clear_winner
+        items = [it for _key, its in sorted(unmatched.items()) for it in its]
+        folders = self.ayon_panel.all_folders()
+        if not items or not folders:
+            return 0
+        project = self.ayon_panel.combo_project.currentText() if hasattr(self, "ayon_panel") else ""
+        rule = ga.default_rule(self.config, self.config.get("active_preset", ""), project)
+        mode = self.config.get("auto_assign_fuzzy", "Ask")  # "Off" (older setting) counts as Ask
+        threshold = float(self.config.get("auto_assign_fuzzy_threshold", 0.9))
+
+        assigned = 0
+        ask = []
+        for it in items:
+            guesses = ga.folder_guesses(it, rule, folders)
+            task = ga.pick_task(guesses[0][1].get("tasks"), rule) if guesses else None
+            if mode == "Auto + Ask" and task is not None and is_clear_winner(guesses, threshold):
+                assigned += self._assign_item_to_ayon(it, guesses[0][1].get("path"), task, by="guess")
+                continue
+            ask.append(it)
+
+        if ask:
+            from gui.fuzzy_assign_dialog import FuzzyAssignDialog
+
+            def products_for(folder, _cache={}):
+                fid = folder.get("id")
+                if not fid or not getattr(self.ayon, "is_connected", False):
+                    return []
+                return self.ayon.get_products_for_folder(project, fid)
+
+            dlg = FuzzyAssignDialog(ask, folders, rule=rule, model=self.model, products_for=products_for, parent=self)
+            accepted = dlg.exec()
+            self.config.update(dlg.rule.to_config())  # remember the rules for the next guess
+            if accepted:
+                for it, folder, task, variant, by in dlg.result_assignments():
+                    assigned += self._assign_item_to_ayon(it, folder.get("path"), task, by=by)
+                    if variant is not None and variant != (self.model.variant_value(it) or ""):
+                        it.variant_user = variant
+            if hasattr(self, "save_config"):
+                self.save_config()
+        return assigned

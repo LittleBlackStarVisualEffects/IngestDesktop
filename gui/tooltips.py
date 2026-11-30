@@ -89,6 +89,8 @@ TIPS = {
         "btn_frame_sel": "Zoom and pan so the selected items fill the view.\n"
                          "Hotkey: F. Double-clicking empty space while items are selected does the same.",
         "btn_show_text": "Show or hide the label under each thumbnail.",
+        "btn_show_info": "Show the Item Info text (the hover info) to the right of each item. "
+                         "The items move apart to make room. Placement: Preferences > GUI > Item Info Placement.",
         "btn_show_frames": "Show or hide the frames around the items (enabled / disabled / AYON "
                            "colors). Off: only selected items keep their frame - a clean view of "
                            "the images. The resize grip shows on selected items or on hover.",
@@ -112,7 +114,8 @@ TIPS = {
         "btn_tag_filter": "Click to cycle which items are shown: All, Enabled only, Disabled only.\n"
                           "Disabled items are not published or converted.",
         "btn_queue": "Status of the thumbnail/review conversions. Click to open the Conversion "
-                     "Queue (Ctrl+Q) to start, pause or check conversions.",
+                     "Queue (Ctrl+Q) to start, pause or check conversions.\nOrange: converting. Pink: something "
+                     "failed. Blue: items wait for conversion. Green: all done.",
         "btn_maximize": "Hide the other panels to give this view all the space. Hotkey: Space.",
         "inline_editor": "Type the new label. Enter applies it, Esc cancels. Allowed characters are "
                          "set in Preferences > GUI.",
@@ -156,6 +159,7 @@ TIPS = {
         "btn_color": "Text color - applies to the selected text, or to the whole note.",
         "btn_bg_color": "Background color of the note.",
         "spin_size": "Font size - applies to the selected text, or to the whole note.",
+        "btn_delete": "Delete this note.",
     },
     "SequenceRenameDialog": {
         "prefix": "Text at the start of every new label.",
@@ -225,14 +229,24 @@ TIPS = {
         "btn_sequences": "Show image sequences as one entry instead of one entry per frame.",
         "btn_show_reviews": "Show review movies in the file list - also reviews paired with footage "
                             "by name (in magenta). Off by default.",
+        "btn_thumbs": "List the thumbnail files of the items (made by conversions or found next to the "
+                      "files at scan), like Reviews lists the review movies. Shown in grey.",
+        "chk_display_thumbs": "Show a small thumbnail next to each file (the review status R stays in "
+                              "its corner). On by default.",
     },
 
     # ------------------------------------------------------------ AYON panel
     "AyonPanel": {
         "combo_project": "AYON project to work with. Its folders and tasks are listed below.",
         "btn_refresh": "Read the folders, tasks and products from AYON again.",
-        "btn_auto": "Assign AYON folders and tasks to the items automatically, from their file "
-                    "names / paths (rules in Preferences > Auto-Assign).",
+        "btn_auto": "Assign AYON folders and tasks to the selected items (or all) whose parsed names "
+                    "match exactly (rules in Preferences > Auto-Assign). Names that don't match stay "
+                    "unassigned - use Guess Assign for those. Items you assigned by hand are never changed.",
+        "btn_fuzzy": "For the selected items (or all), except the ones you assigned by hand: like Assign, "
+                     "then for names without an exact match (also earlier guesses) look for the closest AYON "
+                     "folders (SH010 = sh0010, 010_0020 = sq010/sh0020...) and let you confirm them "
+                     "in a popup. Preferences > Auto-Assign > Guess Matching: Ask, or Auto + Ask to "
+                     "assign clear winners without asking.",
         "search_edit": "Filter the tree. What is searched is chosen on the right.",
         "search_combo": "Search by folder/task Name, task Type, Status or Assignee.",
         "btn_assigned_only": "Show only folders and tasks that some items are assigned to.",
@@ -314,184 +328,33 @@ TIPS = {
             "Deadline": "Render farm settings for review processing.",
         }},
         # General
-        "default_scan_folder": "Folder scanned when the app starts (if no last session is loaded). "
-                               + _ENV_HINT,
         "btn_browse_scan": _BROWSE,
-        "presets_folder": "Where named presets (complete configurations) are stored. A shared "
-                          "network folder lets the team use the same presets. " + _ENV_HINT,
         "btn_browse_presets": _BROWSE,
-        "ingest_log_folder": "Where Ingest Logs (CSV, one line per published item) and Ingest "
-                             "Reports (PDF) are written. " + _ENV_HINT,
         "btn_browse_log": _BROWSE,
-        "per_project_logging": "Write logs into a subfolder named after the AYON project.",
-        "sessions_folder": "Your last session (project 'last') is saved here every time the app "
-                           "exits. " + _ENV_HINT + " Example: //server/ingest/sessions/${USERNAME}",
         "btn_browse_sessions": _BROWSE,
-        "load_last_session": "On start, reopen the last session: folder, items, labels, AYON "
-                             "assignments, canvas layout and panel states.",
-        "age_source": "Which file date the Age filter uses.",
-        "detect_sequences": "Group numbered images (shot.1001.exr, shot.1002.exr...) into one sequence item.",
-        "ver_collision_fail": "When a version already exists in AYON: refuse to publish it and mark "
-                              "it orange in the spreadsheet.",
         "ver_collision_lowest": "When a version already exists in AYON: change it to the lowest "
                                 "version that is still free.",
-        "create_ingest_report": "After publishing, create a PDF report (A4 landscape) of what was "
-                                "ingested, in the Ingest Log Folder.",
-        "timezone_offset_a": "Your UTC offset (e.g. +01:00), shown in the Ingest Report.",
-        "timezone_offset_b": "The client's UTC offset (e.g. -08:00), shown in the Ingest Report.",
-        "play_sounds": "Play a system sound when confirmation dialogs appear (settings saved, "
-                       "preset saved, export, ingest finished).",
         # AYON
-        "server_url": "Address of your AYON server, e.g. https://ayon.studio.com",
-        "traypublisher_path": "ayon_console.exe (or ayon.exe) used to run Traypublisher for "
-                              "'Publish Ayon Local'.",
         "btn_browse_console": _BROWSE,
-        "product_name": "Template of the AYON product name, e.g. {label} or {product_type}{variant}. "
-                        + _TOKENS_HINT,
-        "product_name_camel": "camelCase the product name: every token after the first starts with "
-                              "a capital letter (plate + Main -> plateMain).",
-        "duplicate_identity": "Template that identifies where an item is published. Two enabled "
-                              "items with the same result are duplicates. " + _TOKENS_HINT,
-        "ayon_project_name": "Default AYON project.",
-        "csv_ingest_folder": "AYON folder used by the Traypublisher CSV ingest. It must exist in the project.",
-        "csv_ingest_task": "Task in that folder used by the CSV ingest. It must exist.",
-        "csv_preset": "Name of the CSV ingest preset in the AYON project settings.",
-        "ignore_validators": "Publish even when Traypublisher validators (e.g. frame range) complain.",
-        "ingest_check": "After publishing, check in AYON that the versions really exist; items get "
-                        "a green (ok) or red (failed) mark.",
-        "get_ayon_thumbnails": "Download AYON thumbnails for the tree and AYON items.",
-        "ayon_thumbnails_cache": "Folder where downloaded AYON thumbnails are cached.",
         "btn_browse_cache": _BROWSE,
-        "ayon_version_status": "Status given to the published versions (e.g. Pending Review).",
-        "set_version_status_after_check": "After the Ingest Check, set the versions to the status above.",
-        "set_product_status_after_check": "After the Ingest Check, set the products to the same status.",
-        "set_task_status_after_check": "After the Ingest Check, set the tasks to the same status.",
-        "set_neighbour_status_after_check": "After the Ingest Check, set the status of another task "
-                                            "in the same folder (e.g. let comp know new plates arrived).",
-        "neighbour_task_name": "Name of the neighbour task, e.g. comp.",
-        "neighbour_task_status": "Status for the neighbour task, e.g. Ready to start.",
         # AYON Items
-        "ayon_item_task_type_priority": "When pulling AYON items into the view: task types to "
-                                        "prefer, in order (space separated).",
-        "ayon_item_task_name_priority": "Task names to prefer, in order (space separated).",
-        "ayon_item_product_type_priority": "Product types to prefer, in order (space separated).",
-        "ayon_item_product_name_priority": "Product names to prefer, in order (space separated).",
-        "ayon_item_product_version": "Which version to take: the highest, the lowest, the highest "
-                                     "with the status below (else the highest), or only one with that status.",
-        "ayon_item_product_version_status": "Status used by the 'by Status' version modes.",
-        "ayon_item_repre_priority_extension": "Representations to prefer, by extension, in order "
-                                              "(e.g. mp4 mov png).",
-        "ayon_item_label": "Label of an AYON item in the view. " + _TOKENS_HINT,
-        "item_info_ayon": "Text of the hover info of AYON items. " + _TOKENS_HINT,
         # Auto-Assign
-        "version_parse": _PARSE_HINT,
-        "version_regex": "Regex that finds the version; the last group is the number. "
-                         "Example: ([._]v|v)(\\d+)",
-        "version_repl": _REGEX_HINT,
-        "folder_parse": _PARSE_HINT,
-        "folder_regex": "Regex that finds the AYON folder (shot/asset) name -> {folder_name}. "
-                        "Example: ^([^_]*_[^_]*)_.*$ takes 'sq010_sh020' from sq010_sh020_comp_v001.exr",
-        "folder_repl": _REGEX_HINT,
-        "folder_capitalization": _CAPS_HINT,
-        "task_parse": _PARSE_HINT,
-        "task_regex": "Regex that finds the task name -> {task_name}.",
-        "task_repl": _REGEX_HINT,
-        "task_capitalization": _CAPS_HINT,
-        "fixed_task_name_enabled": "Always use the task name on the right instead of parsing it.",
-        "fixed_task_name": "Task name used for every item when 'Fixed Task Name' is on.",
-        "variant_parse": _PARSE_HINT,
-        "variant_regex": "Regex that finds the variant -> {variant_parsed}.",
-        "variant_repl": _REGEX_HINT,
-        "variant_capitalization": _CAPS_HINT,
-        "sequence_parse": _PARSE_HINT,
-        "sequence_regex": "Regex that finds the sequence -> {sequence}.",
-        "sequence_repl": _REGEX_HINT,
-        "sequence_capitalization": _CAPS_HINT,
-        "episode_parse": _PARSE_HINT,
-        "episode_regex": "Regex that finds the episode -> {episode}.",
-        "episode_repl": _REGEX_HINT,
-        "episode_capitalization": _CAPS_HINT,
-        "auto_assign_multi_match": "If the parsed name matches more than one AYON folder, take the "
-                                   "first one instead of leaving the item unassigned.",
-        "auto_assign_fallback_task": "If the folder is found but the task is not, assign the folder's "
-                                     "first task instead of leaving the item unassigned.",
         # CSV
-        "csv_delimiter": "Character between the CSV columns, usually a comma.",
-        "csv_quotechar": "Character around values that contain the delimiter, usually \".",
-        "csv_columns": "One column per line: Header=Value. The value is a template, e.g. "
-                       "Version={version}. " + _TOKENS_HINT,
         # Conversions
-        "run_thumb_after_scan": "Start creating thumbnails as soon as a scan finishes.",
-        "run_review_after_scan": "Start creating review movies as soon as a scan finishes.",
-        "skip_existing_thumbs": "Don't create a thumbnail when its file already exists.",
-        "skip_existing_reviews": "Don't create a review when its file already exists.",
-        "default_fps": "Frame rate used when a file has none (or metadata is not used).",
-        "use_fps_from_metadata": "Read the frame rate from the file's metadata when available.",
-        "seq_thumb_frame": "Which frame of a sequence becomes its thumbnail.",
-        "high_res_size": "Size of the created thumbnails. Token: {prefs_highres_thumb_size}",
-        "thumb_location": "Where thumbnails are written: next to the file, in a folder relative to "
-                          "the Source Folder, or in a custom folder.",
-        "thumb_location_path": "Folder name (relative) or full path (custom) for thumbnails. "
-                               "Together with suffix and format it forms {prefs_thumb_path}.",
-        "thumb_suffix": "Added to the file name of the thumbnail (shot_v001_thumbnail.jpg).",
-        "thumb_format": "File format of the thumbnails.",
-        "thumb_quality": "JPG quality of the thumbnails (higher = better, bigger).",
-        "cmd_stills": "Command that creates the thumbnail of a still. Category presets can "
-                      "override it. " + _TOKENS_HINT,
-        "cmd_videos": "Command that creates the thumbnail of a video. " + _TOKENS_HINT,
-        "cmd_sequences": "Command that creates the thumbnail of a sequence. " + _TOKENS_HINT,
-        "ffmpeg_path": "ffmpeg executable. Token: {ffmpeg}",
         "btn_browse_ffmpeg": _BROWSE,
-        "ffprobe_path": "ffprobe executable (reads video metadata). Token: {ffprobe}",
         "btn_browse_ffprobe": _BROWSE,
-        "oiiotool_path": "OpenImageIO oiiotool executable. Token: {oiiotool}",
         "btn_browse_oiio": _BROWSE,
-        "vfxtranscode": "VFX Transcode executable. Token: {vfxtranscode}",
         "btn_browse_vfx": _BROWSE,
-        "ocio_config": "OCIO config used for color conversions. Token: {ocio_config}",
         "btn_browse_ocio": _BROWSE,
-        "timeout_seconds": "A conversion that runs longer than this is cancelled. 0 = no limit.",
         # Pairing (the other Pairing controls keep the tooltips set in prefs_dialog)
-        "pair_mode_same": "Pair only files with exactly the same name (extension aside): "
-                          "shot_v001.exr + shot_v001.mp4.",
         # Clipboard
-        "clip_temp_root": "Folder where pasted images are saved. " + _ENV_HINT,
-        "clip_folder_template": "Subfolder for pasted images. {yy} {mm} {dd} = today's date.",
-        "clip_file_prefix": "File name of pasted images, followed by a counter.",
-        "clip_file_counter": "Digits of the counter in pasted file names (3 -> clipboard_001.png).",
         # GUI
-        "default_cols": "Number of columns of the main view after a scan.",
-        "default_text_size": "Label font size in the main view after a scan.",
-        "default_thumb_size": "Thumbnail size in the main view after a scan.",
-        "label_regex": "Regex of the characters allowed in labels. A label that doesn't match is refused.",
-        "edge_swipe_panels": "Move the mouse quickly out over the left, right or bottom edge of the "
-                             "window to hide or show the AYON, file or spreadsheet panel. A movement "
-                             "that carries on to another screen doesn't count.",
-        "disable_inline_video": "Never play videos inside the app; always open them in the system player.",
-        "drawing_cache_location": "Where drawings made on thumbnails are stored.",
-        "drawing_cache_path": "Folder name (relative) or full path (custom) for drawings.",
-        "item_info_generic": "Text of the hover info of items without their own (Category tabs). "
-                             + _TOKENS_HINT,
         # Grouping
-        "group_by": "Items with the same result of this template are one group: published together "
-                    "as one AYON version with several representations. " + _TOKENS_HINT,
-        "group_do_not_export_missing_repres": "Skip a whole group on export when a representation "
-                                              "its group definition requires is missing.",
         # Secrets
-        "api_key": "AYON API key (service user). Stored only on this computer.",
-        "ftrack_server": "Ftrack server URL. Passed to Traypublisher as environment variable.",
-        "ftrack_user": "Ftrack API user.",
-        "ftrack_key": "Ftrack API key.",
         # Deadline
-        "deadline_job_name": "Name of the farm jobs. " + _TOKENS_HINT,
-        "deadline_department": "Deadline department of the jobs.",
-        "deadline_pool": "Deadline primary pool.",
-        "deadline_secondary_pool": "Deadline secondary pool.",
-        "deadline_group": "Deadline group (machines allowed to render).",
-        "deadline_priority": "Job priority (0-100, higher first).",
-        "deadline_machine_limit": "How many machines may work on one job at once (0 = no limit).",
-        "deadline_concurrent_tasks": "Tasks one machine runs at the same time.",
         # buttons
+        "btn_naming_wizard": "Build the Auto-Assign rules from one typical file name: tick which parts are "
+                             "the AYON folder, task, version... and check the result on the scanned files.",
         "btn_save": "Save the Preferences and close.",
         "btn_apply": "Use the Preferences now and keep this window open.",
         "btn_cancel": "Close without saving changes.",
@@ -528,6 +391,14 @@ TIPS = {
         "review_colorspace": "Colorspace of the review.",
         "review_rep_tags": "AYON tags of the review representation, separated by ;",
         "convert_review_cmd": "Command that creates the review. " + _TOKENS_HINT,
+        "combo_super_preset": "Make the review with a vfx-transcode super-preset (colour, burn-ins, slate, "
+                              "encode... saved together in the vfx-transcode tuner). Picking one writes the "
+                              "Review Cmd for you; the list shows the studio super-presets that fit this "
+                              "category. Rev. Format should match the super-preset's container.",
+        "btn_tuner": "Open the vfx-transcode tuner to make or change super-presets, with the selected "
+                     "item loaded as its input (the selected item using this preset, else the first "
+                     "selected one; nothing selected = empty tuner). Afterwards reopen Preferences to "
+                     "see new super-presets in the list.",
     },
     "GroupWidget": {
         "btn_toggle": "Fold / unfold this group definition.",
@@ -550,6 +421,11 @@ TIPS = {
                            "empty (space separated, e.g. comment colorspace).",
     },
 }
+
+# The Preferences fields take their tooltips from logic/schema.py (the one table that
+# describes every preference); only the dialog's other controls are listed above.
+from logic import schema as _schema  # noqa: E402
+TIPS["PreferencesDialog"].update(_schema.dialog_tips())
 
 # Category tab widgets that are local variables in PreferencesDialog
 CATEGORY_TIPS = {

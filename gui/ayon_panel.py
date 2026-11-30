@@ -229,7 +229,8 @@ class AyonPanel(QWidget):
     clear_all_requested = Signal()
     info_requested = Signal(str) # folder_id
     product_double_clicked = Signal(str, str, str, str, dict) # (folder_path, task_name, task_type, variant, task_data)
-    auto_assign_requested = Signal()
+    auto_assign_requested = Signal()   # Assign: exact names only
+    fuzzy_assign_requested = Signal()  # Guess Assign: exact, then closest names (with a popup)
     project_changed = Signal(str)
     representations_requested = Signal(str, str) # (project_name, product_id)
     show_thumbs_toggled = Signal(bool)
@@ -257,13 +258,18 @@ class AyonPanel(QWidget):
         # Buttons
         btn_layout = QHBoxLayout()
         self.btn_refresh = QPushButton("Refresh")
-        self.btn_auto = QPushButton("Auto-Assign")
+        self.btn_auto = QPushButton("Assign")
         self.btn_auto.setObjectName("IngestButton")
         self.btn_auto.setStyleSheet("font-weight: normal;")
         self.btn_auto.clicked.connect(self.auto_assign_requested.emit)
-        
+        self.btn_fuzzy = QPushButton("Guess Assign")
+        self.btn_fuzzy.setObjectName("IngestButton")
+        self.btn_fuzzy.setStyleSheet("font-weight: normal;")
+        self.btn_fuzzy.clicked.connect(self.fuzzy_assign_requested.emit)
+
         btn_layout.addWidget(self.btn_refresh)
         btn_layout.addWidget(self.btn_auto)
+        btn_layout.addWidget(self.btn_fuzzy)
 
         # Search Controls
         search_layout = QHBoxLayout()
@@ -272,7 +278,7 @@ class AyonPanel(QWidget):
         self.search_edit.textChanged.connect(self._on_search_changed)
         
         self.search_combo = QComboBox()
-        self.search_combo.addItems(["Name", "Type", "Status", "Assignee"])
+        self.search_combo.addItems(["Name", "Task", "Status", "Assignee"])
         self.search_combo.currentIndexChanged.connect(self._on_search_changed)
         
         search_layout.addWidget(self.search_edit, 2)
@@ -300,7 +306,8 @@ class AyonPanel(QWidget):
         self.tree = QTreeView()
         self.tree.setHeaderHidden(False)
         self.model = QStandardItemModel()
-        self.model.setHorizontalHeaderLabels(["Name", "Type", "Status", "Assignee"])
+        # "Task": folders show their type (Shot, Sequence...), tasks "task name<newline>task type"
+        self.model.setHorizontalHeaderLabels(["Name", "Task", "Status", "Assignee"])
         
         # Proxy for searching and sorting
         self.proxy = AyonFilterProxy()
@@ -309,6 +316,7 @@ class AyonPanel(QWidget):
         self.proxy.setFilterCaseSensitivity(Qt.CaseInsensitive)
         
         self.tree.setModel(self.proxy)
+        self.tree.setUniformRowHeights(False)  # task rows are two lines high (Task column)
         self.tree.setSortingEnabled(True)
         self.proxy.setSortCaseSensitivity(Qt.CaseInsensitive)
         self.tree.sortByColumn(0, Qt.AscendingOrder)
@@ -604,7 +612,9 @@ class AyonPanel(QWidget):
             # Use a bright, visible color for tasks (e.g., lime green or bright yellow)
             t_name_item.setForeground(QColor("#a6e22e")) # Monokai-style lime green
             
-            t_type_item = QStandardItem(t_type)
+            # Task column: name on the first line, type on the second (the row grows to fit)
+            t_type_item = QStandardItem(f"{task.get('name', '') or t_name}\n{t_type}")
+            t_type_item.setToolTip(f"Task: {task.get('name', '') or t_name}\nType: {t_type}")
             t_type_item.setEditable(False)
             
             t_status_item = QStandardItem(t_status)
@@ -619,6 +629,23 @@ class AyonPanel(QWidget):
         # Add subfolders
         for child in folder.get('children', []):
             self._add_folder_to_tree(child, name_item)
+
+    def all_folders(self):
+        """Every folder dict in the AYON tree (tasks not included as separate entries)."""
+        out = []
+
+        def _recurse(parent_item):
+            for r in range(parent_item.rowCount()):
+                item = parent_item.child(r, 0)
+                if not item:
+                    continue
+                data = item.data(Qt.UserRole)
+                if data and "path" in data and "folder_path" not in data and "folderId" not in data:
+                    out.append(data)
+                _recurse(item)
+
+        _recurse(self.model.invisibleRootItem())
+        return out
 
     def find_best_match(self, folder_name, task_name=None, multi_match=False, fallback_task=False):
         """
@@ -866,7 +893,8 @@ class AyonPanel(QWidget):
         
         if version_id and proj_name:
             menu = QMenu(self.window())
-            get_repre_action = QAction("Get Product Repre", self)
+            from gui import hotkeys as hk
+            get_repre_action = QAction(hk.label("Get Product Repre", hk.GET_REPRE), self)
             get_repre_action.triggered.connect(lambda checked=False, prd=p: self.get_product_repre_requested.emit(prd))
             menu.addAction(get_repre_action)
 
@@ -1028,7 +1056,8 @@ class AyonPanel(QWidget):
         name_idx = self.repre_model.index(clicked_row, 0)
         rep_data = name_idx.data(Qt.UserRole)
         if rep_data and isinstance(rep_data, dict):
-            act_get_repre = QAction("Get Representation Repre", self)
+            from gui import hotkeys as hk
+            act_get_repre = QAction(hk.label("Get Representation Repre", hk.GET_REPRE), self)
             act_get_repre.triggered.connect(lambda checked=False, r_data=rep_data: self.get_repre_repre_requested.emit(r_data))
             menu.addAction(act_get_repre)
             menu.addSeparator()
@@ -1169,6 +1198,67 @@ class AyonPanel(QWidget):
         self.proxy.setAssignedOnly(checked)
         self._on_search_changed() # Trigger expansion logic
 
+    @staticmethod
+    def _folders_under(item):
+        """The folder of a tree item and every folder below it (as the context menu)."""
+        out = []
+        data = item.data(Qt.UserRole)
+        if data and 'folderId' not in data and 'id' in data:
+            out.append(data)
+        for r in range(item.rowCount()):
+            child = item.child(r, 0)
+            if child:
+                out.extend(AyonPanel._folders_under(child))
+        return out
+
+    def get_repre_for_selection(self):
+        """Ctrl+G: Get Repre of the lowest selected level - representation, else product,
+        else task, else folder(s). Returns the level done ("" = nothing selected)."""
+        # representations
+        reps = []
+        for idx in self.repre_view.selectionModel().selectedIndexes():
+            d = idx.siblingAtColumn(0).data(Qt.UserRole)
+            if isinstance(d, dict) and d not in reps:
+                reps.append(d)
+        if reps:
+            for d in reps:
+                self.get_repre_repre_requested.emit(d)
+            return "representation"
+        # products (with a version)
+        prods = []
+        for r in sorted({i.row() for i in self.product_view.selectionModel().selectedIndexes()}):
+            it = self.product_model.item(r, 0)
+            p = it.data(Qt.UserRole) if it is not None else None
+            if isinstance(p, dict) and p.get('version_id') and p not in prods:
+                prods.append(p)
+        if prods:
+            for p in prods:
+                self.get_product_repre_requested.emit(p)
+            return "product"
+        # tasks / folders in the tree
+        items = []
+        for idx in self.tree.selectionModel().selectedIndexes():
+            if idx.column() != 0:
+                continue
+            src = self.proxy.mapToSource(idx)
+            it = self.model.itemFromIndex(self.model.index(src.row(), 0, src.parent()))
+            if it is not None and it.data(Qt.UserRole):
+                items.append(it)
+        tasks = [it.data(Qt.UserRole) for it in items if 'folderId' in it.data(Qt.UserRole)]
+        if tasks:
+            for t in tasks:
+                self.get_task_repre_requested.emit(t)
+            return "task"
+        folders = []
+        for it in items:
+            for f in self._folders_under(it):
+                if f not in folders:
+                    folders.append(f)
+        if folders:
+            self.get_folder_repres_requested.emit(folders)
+            return "folder"
+        return ""
+
     def _on_context_menu(self, pos):
         index = self.tree.indexAt(pos)
         if not index.isValid():
@@ -1205,7 +1295,8 @@ class AyonPanel(QWidget):
                 menu.addAction(select_all_action)
             
         if 'folderId' in data: # Task item
-            get_task_repre_action = QAction("Get Task Repre", self)
+            from gui import hotkeys as hk
+            get_task_repre_action = QAction(hk.label("Get Task Repre", hk.GET_REPRE), self)
             get_task_repre_action.triggered.connect(lambda checked=False, t_data=data: self.get_task_repre_requested.emit(t_data))
             menu.addAction(get_task_repre_action)
 
@@ -1231,7 +1322,8 @@ class AyonPanel(QWidget):
                 return folders
 
             folder_list = _collect_folders(item)
-            get_folder_repres_action = QAction("Get Folder Repre(s)", self)
+            from gui import hotkeys as hk
+            get_folder_repres_action = QAction(hk.label("Get Folder Repre(s)", hk.GET_REPRE), self)
             get_folder_repres_action.triggered.connect(lambda checked=False, f_list=folder_list: self.get_folder_repres_requested.emit(f_list))
             menu.addAction(get_folder_repres_action)
 

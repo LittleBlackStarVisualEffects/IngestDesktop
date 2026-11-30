@@ -20,22 +20,16 @@ class CSVPreviewModel(QAbstractTableModel):
 
     def refresh_config(self, config):
         self.config = config
-        conf_str = self.config.get("csv_columns", "")
+        from logic.csv_export import parse_columns
         self.beginResetModel()
-        self.column_defs = []
-        for line in conf_str.splitlines():
-            if "=" in line:
-                header, val = line.split("=", 1)
-                self.column_defs.append((header.strip(), val.strip()))
-            elif line.strip():
-                self.column_defs.append((line.strip(), ""))
+        self.column_defs = parse_columns(self.config.get("csv_columns", ""))
         
-        self.tagged_items = [item for item in self.source_model.items if item.is_tagged and not getattr(item, "is_ayon_item", False)]
+        self.tagged_items = self._rows()
         self.is_review_row = [False] * len(self.tagged_items)
         self.endResetModel()
 
     def _refresh_data(self, *args):
-        new_items = [item for item in self.source_model.items if item.is_tagged and not getattr(item, "is_ayon_item", False)]
+        new_items = self._rows()
         if len(new_items) == len(self.tagged_items) and all(a is b for a, b in zip(new_items, self.tagged_items)):
             # Same rows: only values changed -> repaint, keep selection and scroll position
             if self.tagged_items and self.columnCount() > 0:
@@ -45,6 +39,13 @@ class CSVPreviewModel(QAbstractTableModel):
         self.tagged_items = new_items
         self.is_review_row = [False] * len(self.tagged_items)
         self.endResetModel()
+
+    def _rows(self):
+        """Enabled items, without AYON items and the categories filtered out in the File panel."""
+        hidden = getattr(self.source_model, "hidden_by_category", None)
+        return [item for item in self.source_model.items
+                if item.is_tagged and not getattr(item, "is_ayon_item", False)
+                and not (hidden and hidden(item))]
 
     def rowCount(self, parent=QModelIndex()):
         return len(self.tagged_items)
@@ -102,11 +103,7 @@ class CSVPreviewModel(QAbstractTableModel):
 
         if role == Qt.DecorationRole:
             if col == 1:
-                if getattr(self.source_model, "show_thumbs", False):
-                    ayon_thumb = getattr(item, "ayon_thumbnail", None)
-                    if ayon_thumb:
-                        return ayon_thumb
-                return item.thumbnail
+                return item.thumbnail  # always the item's own
             return None
 
         if role == Qt.DisplayRole:

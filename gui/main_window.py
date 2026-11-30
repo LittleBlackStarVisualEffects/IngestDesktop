@@ -55,6 +55,8 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
 
         # Load Config and Secrets
         self.secrets = self.load_secrets()
+        from logic import repl as _repl
+        _repl.set_allow_python(self.secrets)  # Auto-Assign lambda Repl: install.json only
         self.config = self.load_config()
 
         # Migration: Move API key to secrets if found in config but not in secrets
@@ -71,6 +73,10 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.model.product_name_template = self.config.get("product_name", "{label}")
         self.model.product_name_camel = self.config.get("product_name_camel", True)
         self.model.stills_thumb_same = self.config.get("stills_thumb_same", True)
+        self.model.label_refused.connect(
+            lambda label, rx: self.log_message(
+                f"Label '{label}' not used: it does not match Allowed Label Characters "
+                f"({rx}, Preferences > GUI). Clear that field to switch the check off.", "warning"))
         
         self.csv_preview_model = CSVPreviewModel(self.model, self.config)
         
@@ -154,7 +160,8 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.ayon_panel.unassign_requested.connect(self._on_ayon_unassign)
         self.ayon_panel.select_assigned_requested.connect(self._on_ayon_select_assigned)
         self.ayon_panel.clear_all_requested.connect(self._on_ayon_clear_all)
-        self.ayon_panel.auto_assign_requested.connect(self.perform_auto_assign)
+        self.ayon_panel.auto_assign_requested.connect(lambda: self.perform_auto_assign(fuzzy=False))
+        self.ayon_panel.fuzzy_assign_requested.connect(lambda: self.perform_auto_assign(fuzzy=True))
         self.ayon_panel.btn_refresh.clicked.connect(self.refresh_ayon)
         self.ayon_panel.info_requested.connect(self._on_ayon_info_requested)
         self.ayon_panel.representations_requested.connect(self._on_ayon_representations_requested)
@@ -212,6 +219,7 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         # 4. Right Panel (Filtering)
         self.filter_panel = FilterPanel(self.model, self)
         self.filter_panel.age_changed.connect(self._on_age_filter_changed)
+        self.filter_panel.categories_changed.connect(self._on_categories_changed)
         self.filter_panel.search_changed.connect(self._on_filter_search_changed)
         self.filter_panel.ignore_changed.connect(self._on_filter_ignore_changed)
         self.filter_panel.sequences_toggled.connect(self._on_filter_sequences_toggled)
@@ -230,6 +238,14 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.filter_panel.change_version_requested.connect(self.change_version_stack_picked_version)
         self.filter_panel.unpair_requested.connect(self._on_unpair_requested)
         self.filter_panel.pair_requested.connect(self._on_pair_requested)
+        self.filter_panel.unpair_thumbnail_requested.connect(self._on_unpair_thumbnail_requested)
+        self.filter_panel.set_review_requested.connect(lambda m, r: self._on_pair_requested([(m, r)]))
+        self.filter_panel.set_thumbnail_requested.connect(self._on_set_thumbnail_requested)
+        self.filter_panel.get_config = lambda: self.config
+        # Conversion Queue button colour follows the items' conversion states
+        for sig in (self.model.dataChanged, self.model.layoutChanged, self.model.rowsInserted,
+                    self.model.rowsRemoved, self.model.modelReset):
+            sig.connect(self._schedule_queue_button)
         self.h_splitter.addWidget(self.filter_panel)
 
         self.main_layout.addWidget(self.h_splitter, 1)
@@ -334,6 +350,15 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.shortcut_f2.setContext(Qt.ApplicationShortcut)
         self.shortcut_f2.activated.connect(self._on_f2_pressed)
 
+        self.shortcut_inspector = QShortcut(QKeySequence("Ctrl+I"), self)
+        self.shortcut_inspector.setContext(Qt.ApplicationShortcut)
+        self.shortcut_inspector.activated.connect(self._on_inspector_pressed)
+
+        # AYON panel: Get Repre of the lowest selected level (representation > product > task > folder)
+        self.shortcut_get_repre = QShortcut(QKeySequence("Ctrl+G"), self)
+        self.shortcut_get_repre.setContext(Qt.ApplicationShortcut)
+        self.shortcut_get_repre.activated.connect(self._on_get_repre_pressed)
+
         # Final setup
         self.h_splitter.setStretchFactor(1, 2) # Center area gets more space
         self.v_splitter.setStretchFactor(0, 2) # Thumbnails get more space
@@ -344,7 +369,7 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         # hide or show the AYON / file / spreadsheet panel (gui/edge_swipe.py)
         from gui.edge_swipe import EdgeSwipe
         self.edge_swipe = EdgeSwipe(self)
-        self.edge_swipe.enabled = bool(self.config.get("edge_swipe_panels", True))
+        self.edge_swipe.enabled = bool(self.config.get("edge_swipe_panels", False))
         self.edge_swipe.swiped.connect(self.toggle_edge_panel)
         
         # 6. Periodic Age Update

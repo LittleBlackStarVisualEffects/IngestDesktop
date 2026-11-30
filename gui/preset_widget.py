@@ -5,6 +5,13 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtCore import Signal, Qt
 
 class PresetWidget(QFrame):
+    # Set by the Preferences dialog before presets are built (gui/prefs_dialog.py):
+    # the VFX Transcode executable and its super-presets (logic/vfx_transcode.py)
+    vfxtranscode_path = ""
+    # the items selected in the main window when Preferences opened (Open Tuner loads one)
+    selected_items = []
+    super_presets = []
+
     clicked = Signal(object)
     move_up = Signal(object)
     move_down = Signal(object)
@@ -164,6 +171,13 @@ class PresetWidget(QFrame):
         self.convert_thumb_override = QCheckBox("Override Command")
         self.convert_thumb_override.setChecked(False)
         self.add_to_grid(6, 1, "", self.convert_thumb_override)
+        self.thumb_use_super_preset = QCheckBox("Use Super-preset")
+        self.thumb_use_super_preset.setChecked(False)
+        self.thumb_use_super_preset.setToolTip(
+            "Make the thumbnail with the review's vfx-transcode super-preset (same look as the review). "
+            "Only when the Review Cmd runs a super-preset. Thumbnails are still made first, the "
+            "reviews after them.")
+        self.add_to_grid(6, 2, "", self.thumb_use_super_preset)
 
         # Row 7: Thumb Cmd (Full width)
         self.convert_thumb_cmd = QPlainTextEdit()
@@ -206,11 +220,96 @@ class PresetWidget(QFrame):
         self.convert_review_cmd.setFixedHeight(40)
         self.add_to_grid(12, 0, "Review Cmd:", self.convert_review_cmd, span=3)
 
+        # Row 13: review through a vfx-transcode super-preset, and a jump to its tuner
+        sp_lay = QHBoxLayout()
+        sp_lay.setContentsMargins(0, 0, 0, 0)
+        self.combo_super_preset = QComboBox()
+        self._fill_super_presets()
+        self.combo_super_preset.activated.connect(self._on_super_preset_picked)
+        self.btn_tuner = QPushButton("Open Tuner...")
+        self.btn_tuner.clicked.connect(self._on_open_tuner)
+        sp_lay.addWidget(self.combo_super_preset, 1)
+        sp_lay.addWidget(self.btn_tuner)
+        self.add_to_grid(13, 0, "Super-preset:", sp_lay, span=3)
+        self.convert_review_cmd.textChanged.connect(self._sync_super_preset_combo)
+        self.convert_review_cmd.textChanged.connect(self._sync_thumb_super_preset)
+        self.thumb_use_super_preset.toggled.connect(self._sync_thumb_super_preset)
+        self.convert_thumb_override.toggled.connect(self._sync_thumb_super_preset)
+
         self.main_layout.addWidget(self.content_widget)
         self.content_widget.hide()
 
         # Set defaults based on type
         self.set_defaults(data)
+        self._sync_thumb_super_preset()
+
+    # -- vfx-transcode super-presets ---------------------------------------------
+    OWN_COMMAND = "(own command - see Review Cmd)"
+
+    def _fill_super_presets(self):
+        from logic import vfx_transcode as vt
+        self.combo_super_preset.clear()
+        self.combo_super_preset.addItem(self.OWN_COMMAND)
+        for sp in PresetWidget.super_presets:
+            if vt.fits(sp, self.preset_type):
+                self.combo_super_preset.addItem(sp["name"])
+                if sp.get("notes"):
+                    self.combo_super_preset.setItemData(self.combo_super_preset.count() - 1,
+                                                        sp["notes"], Qt.ToolTipRole)
+
+    def _sync_super_preset_combo(self):
+        """Show which super-preset the Review Cmd uses (or 'own command')."""
+        from logic import vfx_transcode as vt
+        name = vt.super_preset_in(self.convert_review_cmd.toPlainText())
+        combo = self.combo_super_preset
+        idx = combo.findText(name) if name else 0
+        if name and idx < 0:
+            combo.addItem(name)  # used by this preset, not (or no longer) in the list
+            idx = combo.count() - 1
+        combo.blockSignals(True)
+        combo.setCurrentIndex(max(idx, 0))
+        combo.blockSignals(False)
+
+    def _sync_thumb_super_preset(self, *_):
+        """Use Super-preset (thumbnail) works only with a super-preset in the Review Cmd;
+        while it is used, Override Command / Thumb Cmd are not."""
+        from logic import vfx_transcode as vt
+        name = vt.super_preset_in(self.convert_review_cmd.toPlainText())
+        self.thumb_use_super_preset.setEnabled(bool(name))
+        using = bool(name) and self.thumb_use_super_preset.isChecked()
+        self.convert_thumb_override.setEnabled(not using)
+        self.convert_thumb_cmd.setEnabled(not using)
+        if using:
+            self.convert_thumb_cmd.setToolTip("Not used: the thumbnail is made with the super-preset:\n"
+                                              + vt.thumbnail_command(name))
+        else:
+            self.convert_thumb_cmd.setToolTip("")
+
+    def _on_super_preset_picked(self, index):
+        from logic import vfx_transcode as vt
+        name = self.combo_super_preset.itemText(index)
+        if index <= 0 or name == self.OWN_COMMAND:
+            return
+        self.convert_review_cmd.setPlainText(vt.review_command(name))
+
+    def tuner_input(self):
+        """File the tuner opens with: the selected item that uses this preset, else the
+        first selected item, else nothing (the tuner starts empty)."""
+        items = [it for it in (PresetWidget.selected_items or []) if getattr(it, "file_path", "")]
+        if not items:
+            return ""
+        mine = (self.name.text() or "").strip()
+        for it in items:
+            if mine and (getattr(it, "preset_name", "") or "") == mine:
+                return it.file_path
+        return items[0].file_path
+
+    def _on_open_tuner(self):
+        from logic import vfx_transcode as vt
+        problem = vt.open_tuner(PresetWidget.vfxtranscode_path, self.tuner_input())
+        if problem:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "vfx-transcode tuner", problem)
 
     def add_to_grid(self, row, col, label_text, widget, span=1):
         col_idx = col * 2
@@ -294,6 +393,7 @@ class PresetWidget(QFrame):
             self.convert_thumb.setChecked(data.get("Convert Thumbnail", True))
             self.convert_thumb_override.setChecked(data.get("Convert Thumbnail Override", False))
             self.convert_thumb_cmd.setPlainText(data.get("Convert Thumbnail Command", ""))
+            self.thumb_use_super_preset.setChecked(data.get("Thumbnail Use Super Preset", False))
             self.convert_review.setChecked(data.get("Convert Review", True))
             self.review_location.setCurrentText(data.get("Review Location", "Relative to Source Folder"))
             self.review_path.setText(data.get("Review Path", "_reviews"))
@@ -403,6 +503,7 @@ class PresetWidget(QFrame):
             "Convert Thumbnail": self.convert_thumb.isChecked(),
             "Convert Thumbnail Override": self.convert_thumb_override.isChecked(),
             "Convert Thumbnail Command": self.convert_thumb_cmd.toPlainText(),
+            "Thumbnail Use Super Preset": self.thumb_use_super_preset.isChecked(),
             "Convert Review": self.convert_review.isChecked(),
             "Review Location": self.review_location.currentText(),
             "Review Path": self.review_path.text(),

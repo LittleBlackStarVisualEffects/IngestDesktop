@@ -86,7 +86,9 @@ class ProjectMixin:
             "backdrops": [],
             "draw_items": [],
             "unpaired_reviews": list(self.config.get("unpaired_reviews", []) or []),
+            "unpaired_thumbnails": list(self.config.get("unpaired_thumbnails", []) or []),
             "manual_pairs": list(self.config.get("manual_pairs", []) or []),
+            "manual_thumbnails": list(self.config.get("manual_thumbnails", []) or []),
             "panels": self._gather_panel_state(),
         }
         
@@ -123,6 +125,7 @@ class ProjectMixin:
                 "colorspace": item.colorspace,
                 "rep_tags": item.rep_tags,
                 "ayon_path": item.ayon_path,
+                "ayon_assigned_by": getattr(item, "ayon_assigned_by", ""),
                 "ayon_task_name": item.ayon_task_name,
                 "conversion_thumb_path": item.conversion_thumb_path,
                 "is_sequence": item.is_sequence,
@@ -219,8 +222,9 @@ class ProjectMixin:
             # Save JSON preferences next to it
             json_path = os.path.splitext(yaml_path)[0] + ".json"
             clean_config = self.config.copy()
-            if "ayon_api_key" in clean_config:
-                del clean_config["ayon_api_key"]
+            from logic.settings import SECRET_KEYS
+            for k in SECRET_KEYS:  # credentials never go into project files
+                clean_config.pop(k, None)
             if "thumbnails_per_row" in clean_config:
                 del clean_config["thumbnails_per_row"]
                 
@@ -245,6 +249,7 @@ class ProjectMixin:
                 "center": [c.x(), c.y()],
                 "show_reviews": ta.btn_show_reviews.isChecked(),
                 "show_text": ta.btn_show_text.isChecked(),
+                "show_info": ta.btn_show_info.isChecked(),
                 "show_frames": ta.btn_show_frames.isChecked(),
                 "text_size": ta.slider_text_size.value(),
                 "thumb_size": ta.slider_thumb_size.value(),
@@ -287,6 +292,8 @@ class ProjectMixin:
                 ta._on_show_text_toggled(bool(cv["show_text"]))  # the button reacts to clicks only
             if "show_frames" in cv:
                 ta.btn_show_frames.setChecked(bool(cv["show_frames"]))
+            if "show_info" in cv:
+                ta.set_show_info(bool(cv["show_info"]), shift=False)  # saved positions already have the room
             if "show_reviews" in cv and ta.btn_show_reviews.isChecked() != bool(cv["show_reviews"]):
                 ta.btn_show_reviews.setChecked(bool(cv["show_reviews"]))  # re-lays out the canvas
             if cv.get("arrange"):
@@ -441,6 +448,8 @@ class ProjectMixin:
                 # Populate additional parameters
                 item.is_tagged = it.get("is_tagged", True)
                 item.ayon_path = it.get("ayon_path", "")
+                # older projects did not record it: keep their assignments as golden
+                item.ayon_assigned_by = it.get("ayon_assigned_by", "user" if item.ayon_path else "")
                 item.ayon_task_name = it.get("ayon_task_name", "")
                 item.position = tuple(it.get("position", (0, 0)))
                 item.size = it.get("size", 150)
@@ -506,8 +515,12 @@ class ProjectMixin:
             link_pairs_from_metadata(reconstructed_items)
             if "unpaired_reviews" in project_data:
                 self.config["unpaired_reviews"] = list(project_data.get("unpaired_reviews") or [])
+            if "unpaired_thumbnails" in project_data:
+                self.config["unpaired_thumbnails"] = list(project_data.get("unpaired_thumbnails") or [])
             if "manual_pairs" in project_data:
                 self.config["manual_pairs"] = list(project_data.get("manual_pairs") or [])
+            if "manual_thumbnails" in project_data:
+                self.config["manual_thumbnails"] = list(project_data.get("manual_thumbnails") or [])
 
             # Save the loaded positions, selection states, and z-values before resetting the model
             saved_positions = {it.file_path: it.position for it in reconstructed_items}

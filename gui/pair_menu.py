@@ -4,7 +4,13 @@ Pairs are (main item, review item), see ImageItem.pair_review (logic/image_model
 """
 import os
 
+from PySide6.QtCore import QObject
 from PySide6.QtGui import QAction
+
+
+def _qparent(obj):
+    """QAction needs a QObject parent (or none); tests pass a plain stand-in menu."""
+    return obj if isinstance(obj, QObject) else None
 
 
 def pairs_of(items):
@@ -38,7 +44,7 @@ def add_unpair_actions(menu, items, on_unpair, parent=None):
     pairs = pairs_of(items)
     if not pairs:
         return False
-    parent = parent or menu
+    parent = _qparent(parent or menu)
     mains = []
     for main, _review in pairs:
         if all(m is not main for m in mains):
@@ -98,7 +104,7 @@ def add_pair_actions(menu, items, all_items, unpaired_keys, on_pair, parent=None
     pairs = repair_candidates([it for it in (items or []) if it is not None], all_items, unpaired_keys)
     if not pairs:
         return False
-    parent = parent or menu
+    parent = _qparent(parent or menu)
     mains = []
     for main, _r in pairs:
         if all(m is not main for m in mains):
@@ -147,7 +153,7 @@ def add_pair_as_main_actions(menu, items, on_pair, parent=None, limit=30):
     items = [it for it in (items or []) if it is not None and not getattr(it, "is_ayon_item", False)]
     if len(items) < 2 or len(items) > limit:
         return False
-    parent = parent or menu
+    parent = _qparent(parent or menu)
     sub = menu.addMenu("Pair as main")
     for main in items:
         others = [it for it in items if it is not main]

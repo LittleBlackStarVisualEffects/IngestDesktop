@@ -1,5 +1,5 @@
 import unittest
-from logic.image_model import ImageItem
+from logic.items import ImageItem  # Qt-free
 from logic.grouping_engine import (
     compute_group_key, find_matching_group_def, 
     validate_group_representations, apply_group_inheritance

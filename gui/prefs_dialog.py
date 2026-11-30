@@ -17,6 +17,15 @@ class PreferencesDialog(QDialog):
         self.resize(600, 600)
         self.config = config
         self.secrets = secrets
+        # vfx-transcode super-presets for the category presets' review (read once per dialog)
+        try:
+            from utils import expand_env_vars
+            from logic import vfx_transcode
+            vfx = expand_env_vars(self.secrets.get("vfxtranscode", "")) if self.secrets else ""
+            PresetWidget.vfxtranscode_path = vfx
+            PresetWidget.super_presets = vfx_transcode.super_presets(vfx) if vfx else []
+        except Exception:  # a missing share must never stop Preferences from opening
+            PresetWidget.super_presets = []
         
         self.layout = QVBoxLayout(self)
         
@@ -270,6 +279,19 @@ class PreferencesDialog(QDialog):
         self.auto_assign_fallback_task = QCheckBox("Assign first task if folder match is found, but task match is not")
         self.auto_assign_fallback_task.setChecked(self.config.get("auto_assign_fallback_task", False))
 
+        self.auto_assign_fuzzy = QComboBox()
+        self.auto_assign_fuzzy.addItems(["Ask", "Auto + Ask"])
+        _fz = self.config.get("auto_assign_fuzzy", "Ask")
+        self.auto_assign_fuzzy.setCurrentText(_fz if _fz in ("Ask", "Auto + Ask") else "Ask")
+        self.auto_assign_fuzzy_threshold = QDoubleSpinBox()
+        self.auto_assign_fuzzy_threshold.setRange(0.5, 1.0)
+        self.auto_assign_fuzzy_threshold.setSingleStep(0.01)
+        self.auto_assign_fuzzy_threshold.setDecimals(2)
+        self.auto_assign_fuzzy_threshold.setValue(float(self.config.get("auto_assign_fuzzy_threshold", 0.9)))
+        self.auto_assign_fuzzy.currentTextChanged.connect(
+            lambda t: self.auto_assign_fuzzy_threshold.setEnabled(t == "Auto + Ask"))
+        self.auto_assign_fuzzy_threshold.setEnabled(self.auto_assign_fuzzy.currentText() == "Auto + Ask")
+
         # Parse mode options
         parse_options = ["File Name Only", "Path Only", "Full Path", "Folder +1", "Folder +2", "Folder +3", "Folder -1", "Folder -2", "Folder -3"]
 
@@ -375,7 +397,16 @@ class PreferencesDialog(QDialog):
         self.auto_assign_form.addRow(_create_line())
         self.auto_assign_form.addRow(self.auto_assign_multi_match)
         self.auto_assign_form.addRow(self.auto_assign_fallback_task)
+        self.auto_assign_form.addRow("Guess Matching:", self.auto_assign_fuzzy)
+        self.auto_assign_form.addRow("Guess Auto Threshold:", self.auto_assign_fuzzy_threshold)
 
+        # Naming-convention wizard: the regexes below from one example file name
+        self.btn_naming_wizard = QPushButton("Set up from an example name...")
+        self.btn_naming_wizard.clicked.connect(self._open_naming_wizard)
+        wiz_row = QHBoxLayout()
+        wiz_row.addWidget(self.btn_naming_wizard)
+        wiz_row.addStretch()
+        self.auto_assign_layout.addLayout(wiz_row)
         self.auto_assign_layout.addLayout(self.auto_assign_form)
         self.auto_assign_layout.addStretch()
         self.tabs.addTab(self.auto_assign_tab, "Auto-Assign")
@@ -632,7 +663,8 @@ class PreferencesDialog(QDialog):
         self.default_text_size.setValue(self.config.get("default_text_size", 10))
 
         self.default_thumb_size = QSpinBox()
-        self.default_thumb_size.setRange(20, 1024)
+        # The thumbnail-size slider stores bigger values here too: don't cut them down on Save
+        self.default_thumb_size.setRange(20, 20000)
         self.default_thumb_size.setSuffix(" px")
         self.default_thumb_size.setValue(self.config.get("default_thumb_size", 150))
 
@@ -643,7 +675,7 @@ class PreferencesDialog(QDialog):
         self.disable_inline_video.setChecked(self.config.get("disable_inline_video", False))
 
         self.edge_swipe_panels = QCheckBox("Swipe over a window edge to hide / show panels")
-        self.edge_swipe_panels.setChecked(self.config.get("edge_swipe_panels", True))
+        self.edge_swipe_panels.setChecked(self.config.get("edge_swipe_panels", False))
 
         self.drawing_cache_location = QComboBox()
         self.drawing_cache_location.addItems(["relative to source folder", "custom"])
@@ -660,12 +692,13 @@ class PreferencesDialog(QDialog):
         self.gui_form.addRow("Drawing Cache Location:", self.drawing_cache_location)
         self.gui_form.addRow("Drawing Cache Path:", self.drawing_cache_path)
 
-        self.item_info_generic = QPlainTextEdit(self.config.get("item_info_generic", ""))
-        self.item_info_generic.setMaximumHeight(80)
-        self.item_info_generic.setMinimumHeight(80)
-        from PySide6.QtWidgets import QSizePolicy
-        self.item_info_generic.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.gui_form.addRow("Item Info (Tooltip):", self.item_info_generic)
+        self.item_info_tooltip = QCheckBox("Show Item Info as a tooltip on items")
+        self.item_info_tooltip.setChecked(bool(self.config.get("item_info_tooltip", False)))
+        self.gui_form.addRow("Item Info Tooltip:", self.item_info_tooltip)
+        self.item_info_align = QComboBox()
+        self.item_info_align.addItems(["Top", "Center", "Bottom"])
+        self.item_info_align.setCurrentText(self.config.get("item_info_align", "Top"))
+        self.gui_form.addRow("Item Info Placement:", self.item_info_align)
 
         self.gui_layout.addLayout(self.gui_form)
         self.gui_layout.addStretch()
@@ -813,6 +846,9 @@ class PreferencesDialog(QDialog):
 
         self.grouping_top_form = QFormLayout()
         self.grouping_top_form.addRow("Group by:", self.group_by)
+        self.review_extensions = QLineEdit(str(self.config.get("review_extensions", ".mp4")))
+        self.review_extensions.setPlaceholderText(".mp4 .mov")
+        self.grouping_top_form.addRow("Review File Extensions:", self.review_extensions)
         self.grouping_layout.addLayout(self.grouping_top_form)
 
         self.group_do_not_export_missing_repres = QCheckBox("Do not export items in group with missing Representations")
@@ -940,6 +976,51 @@ class PreferencesDialog(QDialog):
         self.btn_layout.addWidget(self.btn_save)
         self.btn_layout.addWidget(self.btn_cancel)
         self.layout.addLayout(self.btn_layout)
+
+        # Basic / Advanced / All, search and 'changed only' (gui/prefs_filter.py, from logic/schema.py)
+        from gui.prefs_filter import PrefsFilter
+        self.prefs_filter = PrefsFilter(self, initial=self.config.get("prefs_view_level", "All"))
+        self.prefs_filter.combo_level.currentTextChanged.connect(
+            lambda level: self.config.__setitem__("prefs_view_level", level))
+        self.layout.insertWidget(0, self.prefs_filter)
+
+        # Short fields get a readable width, not the whole window (gui/prefs_widths.py)
+        from gui.prefs_widths import compact
+        compact(self)
+
+        # Regex fields turn red while their text is not a valid regular expression
+        for field in (self.version_regex, self.folder_regex, self.task_regex, self.variant_regex,
+                      self.sequence_regex, self.episode_regex, self.label_regex):
+            field.textChanged.connect(lambda _t, f=field: self._mark_regex(f))
+            self._mark_regex(field)
+
+    def _open_naming_wizard(self):
+        """gui/naming_wizard.py, with the scanned files of the main window for the preview."""
+        import os
+        from gui.naming_wizard import NamingWizard
+        names = []
+        model = getattr(self.parent(), "model", None)
+        for it in (getattr(model, "items", None) or []):
+            fp = getattr(it, "file_path", "")
+            if fp and not getattr(it, "is_ayon_item", False):
+                names.append(os.path.basename(fp))
+        NamingWizard(self, names).exec()
+
+    @staticmethod
+    def _mark_regex(field):
+        """Red frame on a regex field whose text does not compile (empty is fine)."""
+        import re
+        text = field.text().strip()
+        try:
+            if text:
+                re.compile(text)
+            bad = False
+        except re.error:
+            bad = True
+        if field.property("invalid") != bad:
+            field.setProperty("invalid", bad)
+            field.style().unpolish(field)
+            field.style().polish(field)
 
     def add_preset(self, p_type, data=None):
         scroll_layout, widgets, _, _, _, _, _, _, _ = self.preset_containers[p_type]
@@ -1179,7 +1260,8 @@ class PreferencesDialog(QDialog):
             "timeout_seconds": self.timeout_seconds.value(),
             "age_source": self.age_source.currentText(),
             "label_allowed_chars": self.label_regex.text(),
-            "item_info_generic": self.item_info_generic.toPlainText(),
+            "item_info_align": self.item_info_align.currentText(),
+            "item_info_tooltip": self.item_info_tooltip.isChecked(),
             "detect_sequences": self.detect_sequences.isChecked(),
             "seq_thumb_frame": self.seq_thumb_frame.currentText(),
             "default_scan_folder": self.default_scan_folder.text(),
@@ -1221,6 +1303,8 @@ class PreferencesDialog(QDialog):
             "version_collision": "lowest" if self.ver_collision_lowest.isChecked() else "fail",
             "auto_assign_multi_match": self.auto_assign_multi_match.isChecked(),
             "auto_assign_fallback_task": self.auto_assign_fallback_task.isChecked(),
+            "auto_assign_fuzzy": self.auto_assign_fuzzy.currentText(),
+            "auto_assign_fuzzy_threshold": round(self.auto_assign_fuzzy_threshold.value(), 2),
             "fixed_task_name_enabled": self.fixed_task_name_enabled.isChecked(),
             "fixed_task_name": self.fixed_task_name.text(),
             "folder_parse": self.folder_parse.currentText(),
@@ -1269,6 +1353,7 @@ class PreferencesDialog(QDialog):
             "ayon_item_label": self.ayon_item_label.text(),
             "item_info_ayon": self.item_info_ayon.toPlainText(),
             "group_by": self.group_by.text(),
+            "review_extensions": " ".join(self.review_extensions.text().replace(",", " ").split()) or ".mp4",
             "group_do_not_export_missing_repres": self.group_do_not_export_missing_repres.isChecked(),
             "group_definitions": [w.get_data() for w in self.group_widgets],
             "clip_temp_root": self.clip_temp_root.text(),

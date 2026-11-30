@@ -1,17 +1,19 @@
 import os
 import re
 import fnmatch
-from PySide6.QtGui import QPixmap, QImageReader, QColor
-from PySide6.QtCore import Qt
+# Qt is imported inside the functions that draw images, so the rest of utils
+# (paths, names, presets, env vars) can be used without Qt (core/, tests, CLI).
 
 def generate_placeholder_thumbnail(size=150, color="#444444"):
     """Generate a solid color placeholder pixmap."""
+    from PySide6.QtGui import QPixmap, QColor
     pixmap = QPixmap(size, size)
     pixmap.fill(QColor(color))
     return pixmap
 
 def generate_placeholder_thumbnail_image(size=150, color="#444444"):
     """Generate a solid color placeholder QImage."""
+    from PySide6.QtGui import QColor
     from PySide6.QtGui import QImage
     image = QImage(size, size, QImage.Format_RGB32)
     image.fill(QColor(color))
@@ -27,6 +29,8 @@ def get_version_from_name(filename, pattern=r"([._]v|v)(\d+)"):
 
 def generate_thumbnail_image(image_path, size=150):
     """Generate a scaled QImage for the given image path."""
+    from PySide6.QtGui import QImageReader
+    from PySide6.QtCore import Qt
     import time
     start_time = time.perf_counter()
     print(f"[Timer] Starting to read thumbnail image for {os.path.basename(image_path)}...")
@@ -48,6 +52,7 @@ def generate_thumbnail_image(image_path, size=150):
 
 def generate_thumbnail(image_path, size=150):
     """Generate a thumbnail pixmap for the given image path."""
+    from PySide6.QtGui import QPixmap
     import time
     start_time = time.perf_counter()
     print(f"[Timer] Starting to generate thumbnail pixmap for {os.path.basename(image_path)}...")

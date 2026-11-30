@@ -111,7 +111,8 @@ class HelpContentWidget(QWidget):
         y += 30
         y = draw_shortcut(painter, col1_rect, "Ctrl + A", "Select All (contextual)", y)
         y = draw_shortcut(painter, col1_rect, "Ctrl + D", "Toggle Enable/Disable selected", y)
-        y = draw_shortcut(painter, col1_rect, "F2", "Rename selected item", y)
+        y = draw_shortcut(painter, col1_rect, "F2", "Rename / edit item texts", y)
+        y = draw_shortcut(painter, col1_rect, "Ctrl + I", "Inspector (one item)", y)
         y = draw_shortcut(painter, col1_rect, "Space", "Toggle Maximize view", y)
         y = draw_shortcut(painter, col1_rect, "Esc", "Close this guide", y)
         
@@ -121,8 +122,8 @@ class HelpContentWidget(QWidget):
         y += 30
         y = draw_shortcut(painter, col1_rect, "+ / =", "Zoom In", y)
         y = draw_shortcut(painter, col1_rect, "-", "Zoom Out", y)
-        y = draw_shortcut(painter, col1_rect, "Z", "Reset Zoom", y)
-        y = draw_shortcut(painter, col1_rect, "F", "Focus Selection", y)
+        y = draw_shortcut(painter, col1_rect, "Z", "Frame All", y)
+        y = draw_shortcut(painter, col1_rect, "F", "Frame Selection", y)
         y = draw_shortcut(painter, col1_rect, "Alt + A", "Arrange items", y)
         y = draw_shortcut(painter, col1_rect, "Ctrl+Wheel", "Zoom at cursor", y)
 

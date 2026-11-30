@@ -13,10 +13,12 @@ data_files = [
     ("gui/icons", "gui/icons"),
 ]
 
-# Build arguments
+# Build arguments: one file by default, one folder with --onedir
+# (build_exe2.py / makeexe2.bat call this with --onedir)
+mode = "--onedir" if "--onedir" in sys.argv[1:] else "--onefile"
 args = [
     entry_point,
-    "--onefile",
+    mode,
     "--windowed",
     "--name=IngestDesktop",
     "--clean",

@@ -79,6 +79,9 @@ class TestAutoAssignParseModes(unittest.TestCase):
         self.assertEqual(item.metadata.get("folder_name"), "sq010/sh0020")
 
     def test_repl_lambda_expression(self):
+        from logic import repl
+        repl.ALLOW_PYTHON = True  # opt-in (install.json allow_python_repl)
+        self.addCleanup(setattr, repl, "ALLOW_PYTHON", False)
         item = ImageItem(file_path="c:/my/root/shot_v001.exr", label="shot_v001")
         self.window.config["version_parse"] = "File Name Only"
         self.window.config["version_regex"] = r"([._]v|v)(\d+)"
@@ -87,6 +90,9 @@ class TestAutoAssignParseModes(unittest.TestCase):
         self.assertEqual(item.version, 1001)
 
     def test_repl_lambda_string_manipulation(self):
+        from logic import repl
+        repl.ALLOW_PYTHON = True  # opt-in (install.json allow_python_repl)
+        self.addCleanup(setattr, repl, "ALLOW_PYTHON", False)
         item = ImageItem(file_path="c:/my/root/comp_v001.exr", label="comp_v001")
         self.window.config["fixed_task_name_enabled"] = False
         self.window.config["task_parse"] = "File Name Only"

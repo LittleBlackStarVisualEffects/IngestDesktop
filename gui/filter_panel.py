@@ -8,6 +8,7 @@ from PySide6.QtCore import Signal, Qt, QDir, QSortFilterProxyModel, QItemSelecti
 from PySide6.QtGui import QColor, QStandardItemModel, QStandardItem, QPalette, QFont, QPen, QIcon, QPixmap, QPainter, QShortcut, QKeySequence
 from utils import strip_sequence_counter, get_version_from_name, get_sequence_counter
 from logic.image_model import parse_version_folder
+from gui.qt_compat import refilter
 
 def get_review_icon(review_status, ingest_status="unknown"):
     cache_key = (review_status, ingest_status)
@@ -77,6 +78,10 @@ class TagColorProxyModel(QSortFilterProxyModel):
         # Current filter state for coloring
         self._search_text = ""
         self._age_limit = 0
+        self.show_thumbs = True        # "Display Thumbnails": small pictures next to the files
+        self.show_thumb_files = False  # "Thumbs" toggle: list the thumbnail files themselves
+        self._thumb_icons = {}
+        self._thumb_files = {}         # abs path of a thumbnail file -> its item
         self._age_enabled = False
         
         # Sequence settings
@@ -104,37 +109,80 @@ class TagColorProxyModel(QSortFilterProxyModel):
         self._ignore_enabled = ignore_enabled
         self._ignore_text = ignore_text
         self._ignore_patterns = [p.strip().lower() for p in ignore_text.split() if p.strip()]
-        self.invalidateFilter()
+        refilter(self)
 
     def set_filters(self, search_text, age_limit, age_enabled):
         self._search_text = search_text.lower()
         self._age_limit = age_limit
         self._age_enabled = age_enabled
-        self.invalidateFilter() # Triggers data redraw
+        refilter(self) # Triggers data redraw
 
-    def set_extra_filters(self, files_only=True, v_stack=False, sequences=True, show_reviews=None):
+    def _thumb_icon(self, abs_path):
+        """Thumbnail of the item at abs_path, aspect kept in a 64x36 box, with the review
+        status 'R' (and ingest mark) in the corner. None when the item has no thumbnail."""
+        item = self._path_to_item.get(abs_path) or self._thumb_files.get(abs_path)
+        pix = getattr(item, "thumbnail", None) if item is not None else None
+        if pix is None or pix.isNull():
+            return None
+        info = self._path_info.get(abs_path) or ()
+        review = info[3] if len(info) > 3 else ""
+        ingest = info[5] if len(info) > 5 else "unknown"
+        key = (pix.cacheKey(), review, ingest)
+        icon = self._thumb_icons.get(abs_path)
+        if icon is not None and icon[0] == key:
+            return icon[1]
+        w, h = FilterPanel.THUMB_ICON
+        canvas = QPixmap(w, h)
+        canvas.fill(Qt.transparent)
+        p = QPainter(canvas)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        scaled = pix.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p.drawPixmap((w - scaled.width()) // 2, (h - scaled.height()) // 2, scaled)
+        if review and review != "do not convert":
+            badge = get_review_icon(review, ingest).pixmap(28, 16)
+            p.fillRect(0, 0, badge.width(), badge.height(), QColor(0, 0, 0, 150))
+            p.drawPixmap(0, 0, badge)
+        p.end()
+        result = QIcon(canvas)
+        self._thumb_icons[abs_path] = (key, result)
+        return result
+
+    def set_extra_filters(self, files_only=True, v_stack=False, sequences=True, show_reviews=None,
+                          show_thumb_files=None):
         self.files_only = files_only
         self.v_stack = v_stack
         self.detect_sequences = sequences
         if show_reviews is not None:
             self.show_reviews = show_reviews
+        if show_thumb_files is not None:
+            self.show_thumb_files = show_thumb_files
         self._rebuild_cache()
 
     def hides_item(self, item):
-        """Review movies are listed only while the Reviews toggle is on."""
-        return not self.show_reviews and getattr(item, "is_review", False)
+        """Review movies are listed only while the Reviews toggle is on; categories switched
+        off by the category toggles are not listed (reviews never by category)."""
+        if not self.show_reviews and getattr(item, "is_review", False):
+            return True
+        hidden = getattr(self.main_model, "hidden_by_category", None)
+        return bool(hidden and hidden(item))
 
     def _rebuild_cache(self):
         self._path_info = {}
         self._sequence_map = {}
         self._max_version_map = {} # (dir, base, ext) -> max_version
         self._path_to_item = {} # abs_path -> ImageItem
+        self._thumb_files = {}  # filled below only while the Thumbs toggle is on
         
         for item in self.main_model.items:
             if self.hides_item(item):
                 continue  # review movie (incl. ones paired with footage) while Reviews is off
             abs_path = os.path.normpath(os.path.abspath(item.file_path))
             self._path_to_item[abs_path] = item
+            if getattr(self, "show_thumb_files", False):
+                for t in {getattr(item, "conversion_thumb_path", "") or "",
+                          (item.metadata or {}).get("paired_thumbnail") or ""}:
+                    if t and os.path.isfile(t):
+                        self._thumb_files[os.path.normpath(os.path.abspath(t))] = item
             self._path_info[abs_path] = (item.is_tagged, item.age_minutes, item.label, item.review_status, item.filename, getattr(item, "ingest_status", "unknown"))
             
             directory = os.path.dirname(abs_path)
@@ -158,7 +206,7 @@ class TagColorProxyModel(QSortFilterProxyModel):
                     key = (directory_key, base_name, ext, version)
                     self._sequence_map[key] = item
                 
-        self.invalidateFilter()
+        refilter(self)
 
     def _get_item_info(self, source_index):
         """Returns (abs_path, is_dir, is_scene) for an index."""
@@ -190,6 +238,10 @@ class TagColorProxyModel(QSortFilterProxyModel):
         if is_scene:
             return False
             
+        # thumbnail files of items: listed only while the Thumbs toggle is on
+        if abs_path and not is_dir and abs_path in self._thumb_files:
+            return not (self._ignore_enabled and self._ignore_patterns
+                        and any(pat in abs_path.lower() for pat in self._ignore_patterns))
         file_name = source_model.fileName(idx) if hasattr(source_model, "fileName") else source_model.data(idx)
         if file_name and str(file_name).lower().endswith(("_thumbnail.png", "_thumbnail.jpg")):
             return False
@@ -252,7 +304,36 @@ class TagColorProxyModel(QSortFilterProxyModel):
                     
         return super().filterAcceptsRow(source_row, source_parent)
 
+    PARTNER_COLOR = "#64d8cb"  # files paired with the one selected file
+
     def data(self, index, role=Qt.DisplayRole):
+        """Base data, plus the pairing marks: with one file selected its paired thumbnail
+        and review files get a dot and a teal name (FilterPanel._update_pair_indicator)."""
+        partners = getattr(self, "_partners", None)
+        if partners and role in (Qt.DisplayRole, Qt.ForegroundRole, Qt.ToolTipRole, Qt.FontRole):
+            abs_path, is_dir, is_scene = self._get_item_info(self.mapToSource(index))
+            kind = partners.get(abs_path) if (abs_path and not is_dir and not is_scene) else None
+            if kind:
+                paired = kind in ("thumbnail", "review", "group review")
+                if role == Qt.DisplayRole:
+                    return ("\u25cf " if paired else "\u25cb ") + str(self._base_data(index, role) or "")
+                if role == Qt.ForegroundRole:
+                    return QColor(self.PARTNER_COLOR if paired else "#8fb3ad")
+                if role == Qt.ToolTipRole:
+                    return {"thumbnail": "Thumbnail paired by name with the selected file (Unpair Thumbnail)",
+                            "review": "Review paired by name with the selected file (Unpair Review)",
+                            "generated thumbnail": "Thumbnail made for the selected file",
+                            "generated review": "Review made for the selected file",
+                            "group review": "Review movie of the selected file's group (same Group By) "
+                                            "(Unpair Review)",
+                            }.get(kind, kind)
+                if role == Qt.FontRole:
+                    f = QFont()
+                    f.setBold(True)
+                    return f
+        return self._base_data(index, role)
+
+    def _base_data(self, index, role=Qt.DisplayRole):
         if role == Qt.DisplayRole:
             source_index = self.mapToSource(index)
             abs_path, is_dir, is_scene = self._get_item_info(source_index)
@@ -293,6 +374,10 @@ class TagColorProxyModel(QSortFilterProxyModel):
         if role == Qt.DecorationRole:
             source_index = self.mapToSource(index)
             abs_path, is_dir, is_scene = self._get_item_info(source_index)
+            if self.show_thumbs and abs_path and not is_dir and not is_scene:
+                icon = self._thumb_icon(abs_path)
+                if icon is not None:
+                    return icon
             if abs_path and not is_dir and not is_scene:
                 info = self._path_info.get(abs_path)
                 if info and len(info) >= 4:
@@ -304,6 +389,8 @@ class TagColorProxyModel(QSortFilterProxyModel):
         if role == Qt.ForegroundRole:
             source_index = self.mapToSource(index)
             abs_path, is_dir, is_scene = self._get_item_info(source_index)
+            if abs_path and abs_path in self._thumb_files:
+                return QColor("#9e9e9e")  # a thumbnail file (Thumbs toggle): muted
             
             if is_scene:
                 return QColor("#00bcd4") # Cyan for scene items
@@ -361,6 +448,10 @@ class FilterPanel(QWidget):
     change_version_requested = Signal(object, int) # item, new_version
     unpair_requested = Signal(object)  # list of (main item, review item)
     pair_requested = Signal(object)  # list of (main item, review item) to pair again
+    unpair_thumbnail_requested = Signal(object)  # list of items whose paired thumbnail is dropped
+    categories_changed = Signal(list)  # category kinds switched off
+    set_review_requested = Signal(object, object)  # main item, review item (two clicked files)
+    set_thumbnail_requested = Signal(object, str)  # main item, thumbnail file path
 
     def __init__(self, main_model, parent=None):
         super().__init__(parent)
@@ -412,6 +503,30 @@ class FilterPanel(QWidget):
         age_layout.addWidget(self.combo_units)
         self.layout.addLayout(age_layout)
 
+        # category toggles: switch a category off to filter its files out (all panels, ingest)
+        cat_layout = QHBoxLayout()
+        cat_layout.setSpacing(4)
+        self.category_buttons = {}
+        tips = {"stills": "single images", "sequences": "image sequences",
+                "containers": "movie files (.mov, .mp4, .mxf ...)", "other": "everything else"}
+        for kind, text in (("stills", "Stills"), ("sequences", "Sequences"),
+                           ("containers", "Containers"), ("other", "Other")):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setChecked(True)
+            b.setToolTip(f"Show {tips[kind]}. Off: they are filtered out of every panel and not "
+                         "ingested. Paired thumbnails and reviews are never filtered by category.")
+            b.toggled.connect(self._on_categories_toggled)
+            cat_layout.addWidget(b)
+            self.category_buttons[kind] = b
+        self.layout.addLayout(cat_layout)
+
+        # small thumbnails next to the files (on by default)
+        self.chk_display_thumbs = QCheckBox("Display Thumbnails")
+        self.chk_display_thumbs.setChecked(True)
+        self.chk_display_thumbs.toggled.connect(self._on_display_thumbs_toggled)
+        self.layout.addWidget(self.chk_display_thumbs)
+
         # Folder Tree
         self._is_unfolding = False
         self.fs_model = QFileSystemModel()
@@ -432,6 +547,8 @@ class FilterPanel(QWidget):
         self.tree.clicked.connect(self._on_folder_click)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._on_context_menu)
+        self._click_order = []  # files in the order the user clicked them (Set as Review / Thumbnail)
+        self.tree.clicked.connect(self._on_tree_clicked)
         
         # These shortcuts must only work while the tree has focus. Qt's default
         # (WindowShortcut) made Delete/Backspace fire anywhere in the window - e.g.
@@ -454,6 +571,15 @@ class FilterPanel(QWidget):
         self.main_model.layoutChanged.connect(self.refresh_views_if_active)
         
         self.layout.addWidget(self.tree)
+
+        # one file selected: what it is paired with (the rows are also marked in the tree)
+        self.lbl_pairing = QLabel("")
+        self.lbl_pairing.setWordWrap(True)
+        self.lbl_pairing.setStyleSheet(f"color: {TagColorProxyModel.PARTNER_COLOR};")
+        self.lbl_pairing.setToolTip("Files paired with the selected file - marked with a dot in the list. "
+                                    "Turn on Thumbs / Reviews below to list them.")
+        self.lbl_pairing.hide()
+        self.layout.addWidget(self.lbl_pairing)
 
         self._scene_items = [] # List of dicts with {name, label, type, etc}
 
@@ -489,13 +615,28 @@ class FilterPanel(QWidget):
         self.btn_show_reviews.setToolTip("Show review movies (also those paired with footage by name)")
         self.btn_show_reviews.toggled.connect(self._on_toggles_changed)
         
+        # Thumbnail files (made by conversions or paired at scan) listed as rows, like Reviews
+        self.btn_thumbs = QPushButton("Thumbs")
+        self.btn_thumbs.setCheckable(True)
+        self.btn_thumbs.setChecked(False)
+        self.btn_thumbs.toggled.connect(self._on_toggles_changed)
+
+        # two rows: how the list is built / what is shown in it
         toggles_layout.addWidget(self.btn_files_only)
         toggles_layout.addWidget(self.btn_flat)
         toggles_layout.addWidget(self.btn_unfold)
         toggles_layout.addWidget(self.btn_v_stack)
-        toggles_layout.addWidget(self.btn_sequences)
-        toggles_layout.addWidget(self.btn_show_reviews)
         self.layout.addLayout(toggles_layout)
+        toggles_layout2 = QHBoxLayout()
+        toggles_layout2.addWidget(self.btn_sequences)
+        toggles_layout2.addWidget(self.btn_show_reviews)
+        toggles_layout2.addWidget(self.btn_thumbs)
+        self.layout.addLayout(toggles_layout2)
+        self._default_icon_size = self.tree.iconSize()
+        # thumbnails made after the scan (conversions) show up without a click
+        self.main_model.dataChanged.connect(
+            lambda *a: self.tree.viewport().update() if self.chk_display_thumbs.isChecked() else None)
+        self._on_display_thumbs_toggled(self.chk_display_thumbs.isChecked())
 
         self._update_unfold_state()
 
@@ -566,6 +707,7 @@ class FilterPanel(QWidget):
             v_stack=self.btn_v_stack.isChecked(),
             sequences=new_seq,
             show_reviews=self.btn_show_reviews.isChecked(),
+            show_thumb_files=self.btn_thumbs.isChecked(),
         )
         if self.btn_flat.isChecked():
             self._enable_flat_view()
@@ -577,12 +719,24 @@ class FilterPanel(QWidget):
         self._update_unfold_state()
         self.toggles_changed.emit()
 
+    THUMB_ICON = (64, 36)  # icon size in the list while Thumbs is on
+
+    def _on_display_thumbs_toggled(self, checked):
+        from PySide6.QtCore import QSize
+        self.proxy.show_thumbs = bool(checked)
+        self.tree.setIconSize(QSize(*self.THUMB_ICON) if checked else self._default_icon_size)
+        self.tree.doItemsLayout()  # row heights follow the icon size
+        self.tree.viewport().update()
+        self.toggles_changed.emit()
+
     def get_toggle_states(self):
         return {
             "files_only": self.btn_files_only.isChecked(),
             "flat": self.btn_flat.isChecked(),
             "v_stack": self.btn_v_stack.isChecked(),
-            "sequences": self.btn_sequences.isChecked()
+            "sequences": self.btn_sequences.isChecked(),
+            "thumbs": self.btn_thumbs.isChecked(),
+            "display_thumbs": self.chk_display_thumbs.isChecked(),
         }
 
     def set_toggle_states(self, states):
@@ -596,6 +750,10 @@ class FilterPanel(QWidget):
         self.btn_flat.setChecked(states.get("flat", False))
         self.btn_v_stack.setChecked(states.get("v_stack", False))
         self.btn_sequences.setChecked(states.get("sequences", True))
+        if bool(states.get("thumbs", False)) != self.btn_thumbs.isChecked():
+            self.btn_thumbs.setChecked(bool(states.get("thumbs", False)))  # runs its handler
+        if bool(states.get("display_thumbs", True)) != self.chk_display_thumbs.isChecked():
+            self.chk_display_thumbs.setChecked(bool(states.get("display_thumbs", True)))
         
         self.btn_files_only.blockSignals(False)
         self.btn_flat.blockSignals(False)
@@ -618,6 +776,12 @@ class FilterPanel(QWidget):
                 continue
             std_item = QStandardItem(item.filename)
             std_item.setData(item.file_path, Qt.UserRole)
+            std_item.setData(False, Qt.UserRole + 1)
+            self.flat_model.appendRow(std_item)
+        # thumbnail files (Thumbs toggle)
+        for t_path in sorted(self.proxy._thumb_files):
+            std_item = QStandardItem(os.path.basename(t_path))
+            std_item.setData(t_path, Qt.UserRole)
             std_item.setData(False, Qt.UserRole + 1)
             self.flat_model.appendRow(std_item)
             
@@ -655,11 +819,105 @@ class FilterPanel(QWidget):
     def _on_tree_selection_changed(self, selected, deselected):
         if getattr(self, "_pair_sel_busy", False):
             return  # select_paths() below is extending the selection; emit once at the end
+        try:
+            self._update_pair_indicator()
+        except Exception as e:  # a marker must never break selecting
+            print(f"[FilePanel] pairing indicator: {e}")
         if self._select_pair_partners():
             from PySide6.QtCore import QItemSelection
             self.selection_changed.emit(QItemSelection(), QItemSelection())
             return
         self.selection_changed.emit(selected, deselected)
+
+    # kinds of partner files: paired by name (can be unpaired) and the others
+    PAIRED_KINDS = ("thumbnail", "review", "group review")
+    KIND_TEXT = {"thumbnail": "thumbnail", "review": "review",
+                 "generated thumbnail": "generated thumbnail", "generated review": "generated review",
+                 "group review": "group review (same Group By)"}
+
+    def pair_partners(self, item):
+        """{abs path: kind} of the files that belong to item:
+        "thumbnail" / "review"  - paired by name at the scan (or by hand): can be unpaired
+        "generated thumbnail" / "generated review" - made by the conversions for this item
+        "group review" - the review movie of the item's group (Preferences > Grouping)."""
+        out = {}
+        n = lambda p: os.path.normpath(os.path.abspath(p))
+        own = n(item.file_path or "")
+        paired_thumb = (item.metadata or {}).get("paired_thumbnail") or ""
+        if paired_thumb and os.path.isfile(paired_thumb):
+            out[n(paired_thumb)] = "thumbnail"
+        gen_thumb = getattr(item, "conversion_thumb_path", "") or ""
+        if gen_thumb and os.path.isfile(gen_thumb) and n(gen_thumb) not in out:
+            out[n(gen_thumb)] = "generated thumbnail"
+        for r in getattr(item, "paired_reviews", []) or []:
+            rp = getattr(r, "file_path", "") or ""
+            if rp and os.path.isfile(rp) and n(rp) != own:
+                out[n(rp)] = "review"
+        # a review path that is another scanned file = the movie of the item's group
+        scanned = {n(getattr(x, "file_path", "") or "") for x in getattr(self.main_model, "items", []) or []}
+        rf = getattr(item, "review_file_path", "") or ""
+        if rf and os.path.isfile(rf) and n(rf) != own and n(rf) not in out and n(rf) in scanned:
+            out[n(rf)] = "group review"
+        try:
+            gen = self.main_model._get_prefs_review_path(item)
+        except Exception:
+            gen = ""
+        for g in (gen, rf):
+            if g and os.path.isfile(g) and n(g) != own and n(g) not in out:
+                out[n(g)] = "generated review"
+        return out
+
+    def _group_review_pairs(self, items):
+        """(footage, movie) pairs made by the grouping (the movie is the review of its group)
+        touching the selected items - Unpair Review undoes them too."""
+        n = lambda p: os.path.normcase(os.path.normpath(os.path.abspath(p or "")))
+        all_items = list(getattr(self.main_model, "items", []) or [])
+        by_path = {n(it.file_path): it for it in all_items}
+        out = []
+        for it in items:
+            for p, kind in self.pair_partners(it).items():
+                movie = by_path.get(n(p))
+                if kind == "group review" and movie is not None:
+                    out.append((it, movie))
+            # a selected group movie: the footage using it
+            if getattr(it, "is_review", False) and getattr(it, "pair_main", None) is None:
+                for other in all_items:
+                    if other is it or getattr(other, "group_key", None) != getattr(it, "group_key", None):
+                        continue
+                    if n(getattr(other, "review_file_path", "")) == n(it.file_path):
+                        out.append((other, it))
+        seen, uniq = set(), []
+        for a, b in out:
+            if (id(a), id(b)) not in seen:
+                seen.add((id(a), id(b)))
+                uniq.append((a, b))
+        return uniq
+
+    def _update_pair_indicator(self):
+        """Exactly one file selected (not a thumbnail or review): mark the files it is paired
+        with in the list and name them under it. Otherwise nothing is marked."""
+        mains = []
+        for p in self._selected_paths():
+            n = os.path.normpath(os.path.abspath(p))
+            item = self.proxy._path_to_item.get(n)
+            if item is None or getattr(item, "is_review", False) or n in self.proxy._thumb_files:
+                continue
+            if item not in mains:
+                mains.append(item)
+        partners = self.pair_partners(mains[0]) if len(mains) == 1 else {}
+        self.proxy._partners = partners
+        if partners:
+            order = ["thumbnail", "review", "generated thumbnail", "generated review", "group review"]
+            items = sorted(partners.items(), key=lambda kv: order.index(kv[1]) if kv[1] in order else 9)
+            dot = lambda kind: "\u25cf" if kind in self.PAIRED_KINDS else "\u25cb"
+            names = [f"{dot(kind)} {self.KIND_TEXT.get(kind, kind)}: {os.path.basename(p)}" for p, kind in items]
+            self.lbl_pairing.setText("   ".join(names))
+            self.lbl_pairing.setToolTip("\u25cf paired (by name or by group) - Unpair Thumbnail / Unpair Review "
+                                        "undo it.\n\u25cb made by the app for this item - nothing to unpair.")
+            self.lbl_pairing.show()
+        else:
+            self.lbl_pairing.hide()
+        self.tree.viewport().update()
 
     def _selected_paths(self):
         out = []
@@ -926,6 +1184,23 @@ class FilterPanel(QWidget):
         self.ignore_changed.emit(text, enabled)
         self._update_proxy_filters()
 
+    def hidden_categories(self):
+        return {k for k, b in self.category_buttons.items() if not b.isChecked()}
+
+    def set_hidden_categories(self, kinds):
+        kinds = set(kinds or [])
+        for k, b in self.category_buttons.items():
+            b.blockSignals(True)
+            b.setChecked(k not in kinds)
+            b.blockSignals(False)
+        self._on_categories_toggled()
+
+    def _on_categories_toggled(self, *_):
+        self.main_model.hidden_categories = self.hidden_categories()
+        self.proxy._rebuild_cache()
+        self._update_proxy_filters()  # refilters the list with the new categories
+        self.categories_changed.emit(sorted(self.main_model.hidden_categories))
+
     def _on_age_change(self, _=None):
         val = self.spin_age.value()
         units = self.combo_units.currentText()
@@ -1012,6 +1287,70 @@ class FilterPanel(QWidget):
 
         self.restore_tree_expansion_state(expanded_paths)
 
+    def _on_tree_clicked(self, index):
+        """Remember the order of clicked files: plain click starts over, Ctrl/Shift+click adds."""
+        from PySide6.QtWidgets import QApplication
+        src = self.proxy.mapToSource(index.siblingAtColumn(0))
+        model = self.proxy.sourceModel()
+        path = model.filePath(src) if hasattr(model, "filePath") else src.data(Qt.UserRole)
+        if not path or not isinstance(path, str):
+            return
+        n = os.path.normpath(os.path.abspath(path))
+        mods = QApplication.keyboardModifiers()
+        if not (mods & (Qt.ControlModifier | Qt.ShiftModifier)):
+            self._click_order = [n]
+            return
+        self._click_order = [p for p in self._click_order if p != n]
+        selected = {os.path.normpath(os.path.abspath(p)) for p in self._selected_paths()}
+        if n in selected:
+            self._click_order.append(n)
+        self._click_order = [p for p in self._click_order if p in selected]
+
+    def manual_pair_choice(self):
+        """Exactly two files clicked: (main item, second path, second item or None, can_review,
+        can_thumbnail). None otherwise. The first clicked file is the main one."""
+        selected = {os.path.normpath(os.path.abspath(p)) for p in self._selected_paths()}
+        order = [p for p in self._click_order if p in selected]
+        if len(order) != 2:
+            return None
+        main = self.proxy._path_to_item.get(order[0])
+        if main is None:
+            return None
+        second = order[1]
+        other = self.proxy._path_to_item.get(second)
+        if other is main:
+            return None
+        ext = os.path.splitext(second)[1].lower().lstrip(".")
+        from logic.grouping_engine import review_extensions
+        getter = getattr(self, "get_config", None)  # set by the main window
+        cfg = (getter() if callable(getter) else None) or {}
+        rev_exts = review_extensions(cfg)
+        thumb_exts = {"jpg", "jpeg", "png"}
+        fmt = str((cfg or {}).get("thumb_format", ".jpg") or "").lower().lstrip(".")
+        if fmt:
+            thumb_exts.add(fmt)
+        can_review = other is not None and ext in rev_exts and other.pair_main is not main
+        can_thumb = ext in thumb_exts
+        return main, second, other, can_review, can_thumb
+
+    def _add_manual_pair_actions(self, menu):
+        from PySide6.QtGui import QAction
+        choice = self.manual_pair_choice()
+        if not choice:
+            return
+        main, second, other, can_review, can_thumb = choice
+        name = os.path.basename(main.file_path)
+        if can_review:
+            act = QAction(f"Set as Review of {name}", self)
+            act.setToolTip("The second clicked file becomes the review of the first one (remembered).")
+            act.triggered.connect(lambda: self.set_review_requested.emit(main, other))
+            menu.addAction(act)
+        if can_thumb:
+            act = QAction(f"Set as Thumbnail of {name}", self)
+            act.setToolTip("The second clicked file becomes the thumbnail of the first one (remembered).")
+            act.triggered.connect(lambda: self.set_thumbnail_requested.emit(main, second))
+            menu.addAction(act)
+
     def _on_context_menu(self, pos):
         from PySide6.QtWidgets import QMenu
         from PySide6.QtGui import QAction
@@ -1038,11 +1377,12 @@ class FilterPanel(QWidget):
             act_edit.triggered.connect(lambda: self.edit_scene_item_requested.emit(scene_ids[0]))
             menu.addAction(act_edit)
             
-            act_delete = QAction("Delete", self)
+            from gui import hotkeys as hk
+            act_delete = QAction(hk.label("Delete", hk.DELETE), self)
             act_delete.triggered.connect(lambda: self.delete_scene_items_requested.emit(scene_ids))
             menu.addAction(act_delete)
             
-            menu.exec(self.tree.viewport().mapToGlobal(pos))
+            self._exec_context_menu(menu, self.tree.viewport().mapToGlobal(pos))
             return
             
         # Get unique paths
@@ -1063,26 +1403,43 @@ class FilterPanel(QWidget):
         
         menu = QMenu(self.window())
 
-        # Unpair reviews of the selected files (gui/pair_menu.py)
-        from gui.pair_menu import add_pairing_actions
+        # Pairing of the selected files (gui/pair_menu.py); a selected thumbnail file
+        # (Thumbs toggle) stands for the item it belongs to
+        from gui.pair_menu import add_pair_actions, unpaired_keys_of, pairs_of
         sel_items = []
         for p in paths:
-            it = self.proxy._path_to_item.get(os.path.normpath(os.path.abspath(p)))
+            n = os.path.normpath(os.path.abspath(p))
+            it = self.proxy._path_to_item.get(n) or self.proxy._thumb_files.get(n)
             if it is None:
                 it = next((x for x in self.main_model.items
-                           if os.path.normpath(os.path.abspath(x.file_path)) == os.path.normpath(os.path.abspath(p))), None)
+                           if os.path.normpath(os.path.abspath(x.file_path)) == n), None)
             if it is not None and it not in sel_items:
                 sel_items.append(it)
-        if add_pairing_actions(menu, sel_items, self.main_model,
-                               self.unpair_requested.emit, self.pair_requested.emit, self):
-            menu.addSeparator()
+        review_pairs = pairs_of(sel_items) + self._group_review_pairs(sel_items)
+        thumb_items = [it for it in sel_items if (it.metadata or {}).get("paired_thumbnail")]
+        act_unpair_thumb = QAction("Unpair Thumbnail" + (f" ({len(thumb_items)})" if len(thumb_items) > 1 else ""), self)
+        act_unpair_thumb.setEnabled(bool(thumb_items))
+        act_unpair_thumb.setToolTip("Stop using the thumbnail file found next to the footage; the item gets "
+                                    "its own thumbnail. Remembered - a rescan does not pair them again.")
+        act_unpair_thumb.triggered.connect(lambda: self.unpair_thumbnail_requested.emit(thumb_items))
+        menu.addAction(act_unpair_thumb)
+        act_unpair_rev = QAction("Unpair Review" + (f" ({len(review_pairs)})" if len(review_pairs) > 1 else ""), self)
+        act_unpair_rev.setEnabled(bool(review_pairs))
+        act_unpair_rev.setToolTip("Unpair the review movies of the selected files (or the selected reviews from "
+                                  "their files). Remembered - a rescan does not pair them again.")
+        act_unpair_rev.triggered.connect(lambda: self.unpair_requested.emit(review_pairs))
+        menu.addAction(act_unpair_rev)
+        self._add_manual_pair_actions(menu)
+        add_pair_actions(menu, sel_items, getattr(self.main_model, "items", []),
+                         unpaired_keys_of(self.main_model), self.pair_requested.emit, self)
+        menu.addSeparator()
         
         act_reveal = QAction("Reveal in Filesystem", self)
         act_reveal.triggered.connect(lambda: self._on_action_reveal(paths))
         menu.addAction(act_reveal)
         
-        act_open = QAction("OS Open", self)
-        act_open.setShortcut("Ctrl+O")
+        from gui import hotkeys as hk
+        act_open = QAction(hk.label("OS Open", hk.OS_OPEN), self)
         act_open.triggered.connect(lambda: self._on_action_open(paths))
         menu.addAction(act_open)
         
@@ -1152,12 +1509,16 @@ class FilterPanel(QWidget):
 
         if ayon_items_in_sel:
             menu.addSeparator()
-            act_del_ayon = QAction("Delete AYON Item" if len(ayon_items_in_sel) == 1 else "Delete AYON Items", self)
-            act_del_ayon.setShortcut("Delete")
+            act_del_ayon = QAction(hk.label("Delete AYON Item" if len(ayon_items_in_sel) == 1 else "Delete AYON Items",
+                                            hk.DELETE), self)
             act_del_ayon.triggered.connect(lambda checked=False, items_to_del=ayon_items_in_sel: self.main_model.remove_items(items_to_del))
             menu.addAction(act_del_ayon)
             
-        menu.exec(self.tree.viewport().mapToGlobal(pos))
+        self._exec_context_menu(menu, self.tree.viewport().mapToGlobal(pos))
+
+    def _exec_context_menu(self, menu, global_pos):
+        """Show a context menu (separate so tests can capture it without a popup)."""
+        menu.exec(global_pos)
 
     def _on_shortcut_open(self):
         indexes = self.tree.selectionModel().selectedIndexes()

@@ -16,12 +16,22 @@ _CONTROL_TYPES = (QAbstractButton, QComboBox, QAbstractSpinBox, QLineEdit, QSlid
 def _missing(root):
     """Controls in `root` without a tooltip (internal parts of other widgets are skipped)."""
     out = []
-    for w in root.findChildren(_CONTROL_TYPES):
+    seen = set()
+    widgets = []
+    # PySide6 6.10 takes one type per findChildren call
+    for t in _CONTROL_TYPES:
+        for w in root.findChildren(t):
+            if id(w) not in seen:
+                seen.add(id(w))
+                widgets.append(w)
+    for w in widgets:
         p = w.parentWidget()
         # the line edit inside a spin box / combo box, tab bar scroll arrows, scroll bars...
         if isinstance(p, (QAbstractSpinBox, QComboBox, QTabBar, QAbstractScrollArea)):
             continue
         if p is not None and isinstance(p.parentWidget(), QAbstractScrollArea) and isinstance(w, QAbstractButton):
+            continue
+        if w.objectName().startswith("qt_"):  # Qt's own parts, e.g. the menu bar's >> button
             continue
         if not w.toolTip():
             out.append(f"{type(w).__name__} '{getattr(w, 'text', lambda: '')()}' "
@@ -52,8 +62,11 @@ class TestTooltips(unittest.TestCase):
     def test_dialogs_have_tooltips(self):
         from gui.canvas.widgets import BackdropDialog, SequenceRenameDialog, ArrangeDialog
         from gui.window.dialogs import RenameDialog, SearchReplaceDialog
+        from gui.item_texts_dialog import ItemTextsDialog
+        from logic.items import ImageItem
         for dlg in (BackdropDialog(), SequenceRenameDialog(), ArrangeDialog("grid"),
-                    RenameDialog("x"), SearchReplaceDialog()):
+                    RenameDialog("x"), SearchReplaceDialog(), ItemTextsDialog(ImageItem("/a.exr", "a")),
+                    __import__("gui.inspector_dialog", fromlist=["x"]).InspectorDialog()):
             self.assertEqual(_missing(dlg), [], type(dlg).__name__)
 
     def test_tip_wraps_long_text_as_rich_text(self):

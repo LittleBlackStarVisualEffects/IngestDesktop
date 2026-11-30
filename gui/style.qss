@@ -166,6 +166,18 @@ QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled, QPlainTextEdi
     color: #6a6a6a;
     border: 1px solid #2a2a2a;
 }
+/* Preferences: an Advanced setting (gui/prefs_filter.py) - light blue, readable on the dark panel */
+QLabel[level="advanced"] {
+    color: #8cc4ff;
+}
+/* Preferences: a setting that differs from its default (after the level rule, so it wins) */
+QLabel[changed="true"] {
+    color: #ffa02f;
+}
+QLineEdit[invalid="true"] {
+    border: 1px solid #ff4444;
+    background-color: #4a3030;
+}
 QLineEdit:read-only {
     background-color: #3a3a3a;
 }
@@ -479,6 +491,10 @@ QDialog, QMessageBox {
 }
 QDialogButtonBox QPushButton {
     min-width: 70px;
+}
+/* dialog buttons: tall enough for descenders (the 'pp' of Apply was cut off in a full dialog) */
+QDialog QPushButton {
+    min-height: 18px;
 }
 
 /* ------------------------------------------------------------------ app-specific widgets */

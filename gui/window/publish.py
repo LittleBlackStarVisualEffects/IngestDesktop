@@ -114,6 +114,8 @@ class PublishMixin:
         if hasattr(self, "model") and self.model:
             self.model.show_grouped = checked
         self._update_grouping_and_inheritance()
+        if hasattr(self, "spreadsheet"):
+            self.spreadsheet._apply_row_heights()  # group gaps appear / disappear
 
     def _update_grouping_and_inheritance(self):
         """Compute grouping key, validate representations, apply column inheritance, and set group background indices."""
@@ -129,46 +131,29 @@ class PublishMixin:
             item.group_key = key
             groups.setdefault(key, []).append(item)
 
+        from logic.grouping_engine import flag_reviews, review_extensions
+        from logic.pairing import unpaired_set
+        rev_exts = review_extensions(self.config)
+        unpaired = unpaired_set(self.config.get("unpaired_reviews"))
         group_keys = sorted(groups.keys())
         for idx, key in enumerate(group_keys):
             g_items = groups[key]
             g_def = find_matching_group_def(g_items, group_defs)
             is_err, missing = validate_group_representations(g_items, g_def, self.config)
 
-            rev_repres = set()
-            if g_def:
-                r_str = g_def.get("review_repre", "").strip()
-                if r_str:
-                    rev_repres = {r.lower().lstrip(".") for r in r_str.split()}
-            if not rev_repres:
-                global_revs = self.config.get("review_representations", ["mp4", "mov", "webm", "mxf"])
-                rev_repres = {r.strip().lower().lstrip(".") for r in global_revs if r.strip()}
-
-            MEDIA_EXTS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv", ".ogg", ".ogv", ".mxf")
             for item in g_items:
                 item.group_index = idx
                 item.group_error = is_err
                 item.group_missing_repres = missing
-                item_repre = repre_of(item)
-                item_cat = getattr(item, "category", "") or ""
-                item_fp = (getattr(item, "file_path", "") or "").lower()
-
-                if item_repre in rev_repres or item_cat == "Video" or item_fp.endswith(MEDIA_EXTS) or item.metadata.get("is_paired_review", False):
-                    item.is_review_repre = True
-                else:
-                    item.is_review_repre = False
+            g_repres = (g_def.get("review_repre", "") or "").split() if g_def else []
+            flag_reviews(g_items, rev_exts, g_repres, unpaired)  # logic/grouping_engine.py
 
             if g_def:
                 apply_group_inheritance(g_items, g_def)
                 apply_thumbnail_source_inheritance(g_items, g_def)
 
             pair_group_reviews(g_items, self.config)
-
-            if rev_repres:
-                for item in g_items:
-                    item_repre = repre_of(item)
-                    if item_repre in rev_repres:
-                        item.is_review_repre = True
+            flag_reviews(g_items, rev_exts, g_repres, unpaired)  # pairing may have changed it
 
         if getattr(self.model, "show_grouped", False):
             self.model.items.sort(key=lambda it: (getattr(it, "group_index", 0), getattr(it, "representation", "") or ""))
@@ -395,34 +380,13 @@ class PublishMixin:
             QMessageBox.critical(self, "CSV Error", f"Failed to write temporary CSV: {e}")
             return
         
-        from utils import expand_env_vars
-        tray_path = expand_env_vars(self.secrets.get("traypublisher_path", "ayon_console.exe"))
-        ingest_folder = self.config.get("ayon_csv_ingest_folder", "/edit/csvingest")
-        ingest_task = self.config.get("ayon_csv_ingest_task", "csvingest")
-        ingest_preset = self.config.get("ayon_csv_preset", "Default")
-        ignore_validators = self.config.get("ayon_ignore_validators", True)
-
-        cmd = [
-            tray_path, "addon", "traypublisher", "ingestcsv",
-            "--filepath", csv_path,
-            "--project", project,
-            "--folder-path", ingest_folder,
-            "--task", ingest_task,
-            "--preset", ingest_preset
-        ]
-        if ignore_validators:
-            cmd.append("--ignore-validators")
+        from logic.traypublisher import build_command, build_env
+        cmd = build_command(csv_path, project, self.config, self.secrets)
         print(cmd)
+
         try:
-            # Prepare environment with Ftrack secrets
-            env = os.environ.copy()
-            ftrack_server = self.secrets.get("ftrack_server", "")
-            ftrack_user = self.secrets.get("ftrack_api_user", "")
-            ftrack_key = self.secrets.get("ftrack_api_key", "")
-            
-            if ftrack_server: env["FTRACK_SERVER"] = ftrack_server
-            if ftrack_user: env["FTRACK_API_USER"] = ftrack_user
-            if ftrack_key: env["FTRACK_API_KEY"] = ftrack_key
+            # Environment with the Ftrack credentials (install.json)
+            env = build_env(self.secrets)
             
             # Show log console and inform user
             self.log_console.show()
@@ -575,189 +539,100 @@ class PublishMixin:
         delimiter = self.config.get("csv_delimiter", ",")
         quotechar = self.config.get("csv_quotechar", '"')
         
-        rows = []
-        headers = []
+        from logic.ingest_check import read_csv, find_columns
         try:
-            with open(csv_path, "r", newline="", encoding="utf-8") as f:
-                reader = csv.reader(f, delimiter=delimiter, quotechar=quotechar)
-                headers = next(reader, [])
-                for r in reader:
-                    if r:
-                        rows.append(r)
+            headers, rows = read_csv(csv_path, delimiter, quotechar)
         except Exception as e:
             self.log_message(f"Error reading Ingest Log file: {e}", "error")
             return
-            
-        # Find critical columns by checking headers case-insensitively
-        file_path_col = -1
-        ayon_path_col = -1
-        product_name_col = -1
-        version_col = -1
-        repre_col = -1
-        task_col = -1
-        
-        for idx, h in enumerate(headers):
-            h_lower = h.lower().strip()
-            if h_lower in ["file path", "filepath"]:
-                file_path_col = idx
-            elif h_lower in ["ayon path", "folder path", "folder_path"]:
-                ayon_path_col = idx
-            elif h_lower in ["product name", "product", "subset"]:
-                product_name_col = idx
-            elif h_lower in ["version", "v"]:
-                version_col = idx
-            elif h_lower in ["representation", "repre"]:
-                repre_col = idx
-            elif h_lower in ["task", "task name", "task_name"]:
-                task_col = idx
-                
-        def normalize_version(v_str):
-            if not v_str: return None
-            try:
-                return int(v_str)
-            except ValueError:
-                pass
-            import re
-            m = re.search(r'\d+', str(v_str))
-            if m:
-                return int(m.group())
-            return None
-            
-        checked_rows = []
-        check_results = []
-        
-        # Map every path the CSV may contain (incl. sequence ####) -> item, so the
-        # Ingest Status column and the report also work for sequences
+        cols = find_columns(headers)
+        file_path_col, ayon_path_col = cols["file_path"], cols["ayon_path"]
+        product_name_col, version_col = cols["product_name"], cols["version"]
+        repre_col, task_col = cols["representation"], cols["task"]
+
+        from logic.ingest_check import Row, IngestChecker
+
+        # What to look for, per CSV row - prepared here (the model is not thread-safe),
+        # checked against AYON on a worker thread (logic/ingest_check.py, bulk queries).
         item_map = self._ingest_item_map(valid_items)
-                
-        item_statuses = {}
-        
+        check_rows = []
         for row in rows:
             while len(row) < len(headers):
                 row.append("")
-                
             file_path_val = row[file_path_col] if file_path_col >= 0 else ""
             ayon_path_val = row[ayon_path_col] if ayon_path_col >= 0 else ""
             version_val = row[version_col] if version_col >= 0 else ""
-            
             matched_item = None
             if file_path_val:
-                norm_f = os.path.normpath(os.path.abspath(file_path_val)).lower()
-                matched_item = item_map.get(norm_f)
-                
-            product_name_val = ""
-            if matched_item:
-                product_name_val = self.model.product_name(matched_item)
-            if not product_name_val and product_name_col >= 0 and product_name_col < len(row):
+                matched_item = item_map.get(os.path.normpath(os.path.abspath(file_path_val)).lower())
+            product_name_val = self.model.product_name(matched_item) if matched_item else ""
+            if not product_name_val and 0 <= product_name_col < len(row):
                 product_name_val = row[product_name_col]
-                
             if not product_name_val:
-                p_type_val = ""
-                variant_val = ""
-                for idx, h in enumerate(headers):
-                    h_lower = h.lower().strip()
-                    if "product type" in h_lower or "product_type" in h_lower:
-                        p_type_val = row[idx] if idx < len(row) else ""
-                    elif "variant" in h_lower:
-                        variant_val = row[idx] if idx < len(row) else ""
-                if p_type_val or variant_val:
-                    camel = self.config.get("product_name_camel", True)
-                    if camel:
-                        if p_type_val: p_type_val = p_type_val[0].upper() + p_type_val[1:]
-                        if variant_val: variant_val = variant_val[0].upper() + variant_val[1:]
-                    product_name_val = f"{p_type_val}{variant_val}"
-            
-            repre_name = ""
-            if repre_col >= 0 and repre_col < len(row):
-                repre_name = row[repre_col]
+                product_name_val = self._product_name_from_csv_row(headers, row)
+            repre_name = row[repre_col] if 0 <= repre_col < len(row) else ""
             if not repre_name and file_path_val:
                 repre_name = os.path.splitext(file_path_val)[1].replace(".", "").lower()
-                
-            status_str = "OK"
-            try:
-                folder = ayon_api.get_folder_by_path(project, ayon_path_val)
-                if not folder:
-                    status_str = f"Failed: AYON Folder {ayon_path_val} not found"
-                else:
-                    products = list(ayon_api.get_products(project, folder_ids=[folder["id"]]))
-                    product = next((p for p in products if p["name"].lower() == product_name_val.lower()), None)
-                    if not product:
-                        status_str = f"Failed: Product name \"{product_name_val}\" not found"
-                    else:
-                        versions = list(ayon_api.get_versions(project, product_ids=[product["id"]]))
-                        target_v_num = normalize_version(version_val)
-                        version_obj = next((v for v in versions if normalize_version(v.get("version")) == target_v_num), None)
-                        if not version_obj:
-                            status_str = f"Failed: version {version_val} of product \"{product['name']}\" not found"
-                        else:
-                            repres = list(ayon_api.get_representations(project, version_ids=[version_obj["id"]]))
-                            repre_obj = next((r for r in repres if (
-                                r["name"].lower() == repre_name.lower() or
-                                repre_name.lower() in r["name"].lower() or
-                                r["name"].lower() in repre_name.lower()
-                            )), None)
-                            if not repre_obj:
-                                status_str = f"Failed: version {version_val} of repre \"{repre_name}\" of product \"{product['name']}\" not found"
-                            else:
-                                if self.config.get("set_version_status_after_check", True):
-                                    target_status = self.config.get("ayon_version_status", "Pending Review")
-                                    try:
-                                        ayon_api.update_version(project, version_id=version_obj["id"], status=target_status)
-                                        self.log_message(f"Updated AYON version {version_val} (ID: {version_obj['id']}) status to: {target_status}", "success")
-                                    except Exception as e:
-                                        self.log_message(f"Failed to update AYON version status for version {version_val}: {e}", "warning")
+            task_name = row[task_col] if (0 <= task_col < len(row) and row[task_col]) else ""
+            check_rows.append(Row(ayon_path_val, product_name_val, version_val, repre_name, task_name))
 
-                                if self.config.get("set_product_status_after_check", True):
-                                    target_status = self.config.get("ayon_version_status", "Pending Review")
-                                    try:
-                                        ayon_api.update_product(project, product_id=product["id"], status=target_status)
-                                        self.log_message(f"Updated AYON product {product['name']} status to: {target_status}", "success")
-                                    except Exception as e:
-                                        self.log_message(f"Failed to update AYON product status for {product['name']}: {e}", "warning")
+        ctx = dict(csv_path=csv_path, headers=headers, rows=rows, item_map=item_map,
+                   delimiter=delimiter, quotechar=quotechar, file_path_col=file_path_col,
+                   ayon_path_col=ayon_path_col, version_col=version_col)
+        checker = IngestChecker(ayon_api, project, dict(self.config))
 
-                                if self.config.get("set_task_status_after_check", True) or self.config.get("set_neighbour_status_after_check", False):
-                                    target_status = self.config.get("ayon_version_status", "Pending Review")
-                                    try:
-                                        tasks = list(ayon_api.get_tasks(project, folder_ids=[folder["id"]]))
-                                        
-                                        if self.config.get("set_task_status_after_check", True):
-                                            current_task_name = row[task_col] if (task_col >= 0 and len(row) > task_col and row[task_col]) else self.config.get("ayon_csv_ingest_task", "csvingest")
-                                            if current_task_name:
-                                                current_task = next((t for t in tasks if t["name"].lower() == current_task_name.lower()), None)
-                                                if current_task:
-                                                    ayon_api.update_task(project, task_id=current_task["id"], status=target_status)
-                                                    self.log_message(f"Updated AYON task {current_task['name']} status to: {target_status}", "success")
-                                                else:
-                                                    self.log_message(f"Task '{current_task_name}' not found under folder {ayon_path_val}", "warning")
+        class IngestCheckWorker(QThread):
+            message = Signal(str, str)
 
-                                        if self.config.get("set_neighbour_status_after_check", False):
-                                            neighbour_name = self.config.get("neighbour_task_name", "comp")
-                                            neighbour_status = self.config.get("neighbour_task_status", "Ready to start")
-                                            if neighbour_name:
-                                                neighbour_task = next((t for t in tasks if t["name"].lower() == neighbour_name.lower()), None)
-                                                if neighbour_task:
-                                                    ayon_api.update_task(project, task_id=neighbour_task["id"], status=neighbour_status)
-                                                    self.log_message(f"Updated AYON neighbour task {neighbour_task['name']} status to: {neighbour_status}", "success")
-                                                else:
-                                                    self.log_message(f"Neighbour task '{neighbour_name}' not found under folder {ayon_path_val}", "warning")
-                                    except Exception as e:
-                                        self.log_message(f"Failed to update task/neighbour task status: {e}", "warning")
-            except Exception as e:
-                self.log_message(f"Error checking AYON database for product '{product_name_val}': {e}", "warning")
-                status_str = f"Failed: Error checking AYON database: {e}"
-                
-            check_results.append(status_str)
-            
+            def run(self_w):
+                checker.log = lambda level, text: self_w.message.emit(text, level)
+                try:
+                    self_w.results = checker.check(check_rows)
+                except Exception as e:  # never leave the publish without a result
+                    self_w.results = [f"Failed: Error checking AYON database: {e}" for _ in check_rows]
+
+        worker = IngestCheckWorker()
+        worker.results = []
+        worker.message.connect(lambda text, level: self.log_message(text, level))
+        worker.finished.connect(lambda: self._finish_ingest_check(ctx, worker.results))
+        self._ingest_check_worker = worker  # keep a reference while it runs
+        self.log_message(f"Checking {len(check_rows)} rows in AYON...", "info")
+        worker.start()
+
+    def _product_name_from_csv_row(self, headers, row):
+        """Product name rebuilt from 'Product Type' + 'Variant' columns (rows without an item)."""
+        p_type_val = variant_val = ""
+        for idx, h in enumerate(headers):
+            h_lower = h.lower().strip()
+            if "product type" in h_lower or "product_type" in h_lower:
+                p_type_val = row[idx] if idx < len(row) else ""
+            elif "variant" in h_lower:
+                variant_val = row[idx] if idx < len(row) else ""
+        if not (p_type_val or variant_val):
+            return ""
+        if self.config.get("product_name_camel", True) and variant_val:
+            variant_val = variant_val[0].upper() + variant_val[1:]
+        return f"{p_type_val}{variant_val}"
+
+    def _finish_ingest_check(self, ctx, check_results):
+        """Second half of the Ingest Check, back on the GUI thread: item statuses, the
+        checked CSV, the PDF report and the summary."""
+        import shutil
+        self._ingest_check_worker = None
+        csv_path, headers, rows, item_map = ctx["csv_path"], ctx["headers"], ctx["rows"], ctx["item_map"]
+        delimiter, quotechar = ctx["delimiter"], ctx["quotechar"]
+        file_path_col, ayon_path_col, version_col = ctx["file_path_col"], ctx["ayon_path_col"], ctx["version_col"]
+        if len(check_results) != len(rows):  # should not happen; keep the report consistent
+            check_results = list(check_results) + ["Failed: not checked"] * (len(rows) - len(check_results))
+        item_statuses = {}
+        checked_rows = []
+        for row, status_str in zip(rows, check_results):
+            file_path_val = row[file_path_col] if file_path_col >= 0 else ""
             if file_path_val:
                 norm_f = os.path.normpath(os.path.abspath(file_path_val)).lower()
-                if norm_f not in item_statuses:
-                    item_statuses[norm_f] = []
-                item_statuses[norm_f].append(status_str)
-            
-            checked_row = list(row)
-            checked_row.append(status_str)
-            checked_rows.append(checked_row)
-            
+                item_statuses.setdefault(norm_f, []).append(status_str)
+            checked_rows.append(list(row) + [status_str])
+
         # Update matching items with their final resolved status for this run
         for norm_f, statuses in item_statuses.items():
             matched_item = item_map.get(norm_f)
@@ -1102,6 +977,7 @@ class PublishMixin:
         tagged_items = [
             item for item in self.model.items 
             if item.is_tagged and (not v_stack_enabled or self.model.is_item_visible_by_v_stack(item, True))
+            and not self.model.hidden_by_category(item)
         ]
         if not tagged_items:
             QMessageBox.warning(self, "Ingest", "No images tagged for ingest.")
@@ -1114,15 +990,8 @@ class PublishMixin:
         delimiter = self.config.get("csv_delimiter", ",")
         quotechar = self.config.get("csv_quotechar", '"')
         
-        with open(csv_path, "w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f, delimiter=delimiter, quotechar=quotechar, quoting=csv.QUOTE_MINIMAL)
-            writer.writerow([h for h, t in column_defs])
-            for item in items:
-                row_data = []
-                for h, template in column_defs:
-                    val = self.model.expand_tokens(template, item)
-                    row_data.append(val)
-                writer.writerow(row_data)
+        from logic.csv_export import write_csv
+        write_csv(csv_path, items, column_defs, self.model.expand_tokens, delimiter, quotechar)
 
     def perform_duplicate_check(self):
         """Identify items sharing same {ayon_path}{product_name}{version} strings."""
@@ -1151,7 +1020,7 @@ class PublishMixin:
                 matches_search = not self._search_filter_text or self._search_filter_text in label.lower()
                 matches_age = not self._age_filter_enabled or (age_min < self._age_filter_value)
                 
-                if not (matches_search and matches_age):
+                if not (matches_search and matches_age) or self.model.hidden_by_category(item):
                     continue
             
             candidates.append(item)
@@ -1213,7 +1082,7 @@ class PublishMixin:
                 matches_search = not self._search_filter_text or self._search_filter_text in label.lower()
                 matches_age = not self._age_filter_enabled or (age_min < self._age_filter_value)
                 
-                if not (matches_search and matches_age):
+                if not (matches_search and matches_age) or self.model.hidden_by_category(item):
                     continue
             
             candidates.append(item)
