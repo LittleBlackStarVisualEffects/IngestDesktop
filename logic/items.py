@@ -107,6 +107,8 @@ class ImageItem:
         self.metadata = metadata or {}
         self.is_duplicate = False
         self.version_collision = None
+        self.check_errors = []    # failed Error checks of the preset (logic/checks.py)
+        self.check_warnings = []  # failed Warning checks
         self.comment = comment
         self.ingest_status = "unknown"
         self.is_review_repre = False
@@ -312,3 +314,15 @@ def hidden_by_category(item, hidden_kinds):
     if getattr(item, "pair_main", None) is not None or getattr(item, "is_review", False):
         return False
     return category_kind(item) in hidden_kinds
+
+
+def single_main(items):
+    """The one item a selection stands for, a paired review counting as its main item
+    (Show Reviews selects the pair together) - e.g. for the Inspector. None when the
+    selection is more than one item (or empty)."""
+    mains = []
+    for it in items or []:
+        main = getattr(it, "pair_main", None) or it
+        if main not in mains:
+            mains.append(main)
+    return mains[0] if len(mains) == 1 else None

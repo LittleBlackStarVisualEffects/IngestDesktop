@@ -1,4 +1,5 @@
 import os
+from logic.settings import value
 import logging
 
 def repre_of(item):
@@ -14,7 +15,7 @@ DEFAULT_REVIEW_EXTENSIONS = ".mp4"
 
 def review_extensions(config):
     """Preferences > Grouping > Review File Extensions as a set: {"mp4", "mov"}."""
-    raw = (config or {}).get("review_extensions", DEFAULT_REVIEW_EXTENSIONS) if isinstance(config, dict) else DEFAULT_REVIEW_EXTENSIONS
+    raw = value(config, "review_extensions") if isinstance(config, dict) else DEFAULT_REVIEW_EXTENSIONS
     if isinstance(raw, (list, tuple)):
         raw = " ".join(str(x) for x in raw)
     return {e.strip().lower().lstrip(".") for e in str(raw).replace(",", " ").split() if e.strip()}
@@ -145,11 +146,11 @@ def validate_group_representations(group_items, group_def, config=None):
     # Collect converted representations
     converted_repres = set(direct_repres)
     for item in group_items:
-        if getattr(item, "convert_thumb", False) or (config and config.get("run_thumb_after_scan", False)):
+        if getattr(item, "convert_thumb", False) or (config and value(config, "run_thumb_after_scan")):
             converted_repres.add("jpg")
             converted_repres.add("png")
 
-        if getattr(item, "convert_review", False) or (config and config.get("run_review_after_scan", False)):
+        if getattr(item, "convert_review", False) or (config and value(config, "run_review_after_scan")):
             rev_rep = (getattr(item, "review_representation", "") or "h264").lower().lstrip(".")
             converted_repres.add(rev_rep)
             converted_repres.add("mp4")
@@ -243,7 +244,7 @@ def pair_group_reviews(group_items, config=None):
 
     MEDIA_EXTENSIONS = (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mpg", ".mpeg", ".wmv", ".ogg", ".ogv", ".mxf")
 
-    group_defs = config.get("group_definitions", []) if (config and isinstance(config, dict)) else []
+    group_defs = value(config, "group_definitions") if (config and isinstance(config, dict)) else []
     g_def = find_matching_group_def(group_items, group_defs) if group_defs else None
 
     target_review_repres = []
@@ -378,3 +379,92 @@ def apply_thumbnail_source_inheritance(group_items, g_def):
                     item.conversion_thumb_path = thumb_path
 
 
+
+
+def apply_grouping(items, config, context=None):
+    """The grouping pass the app runs before export/publish, without Qt: group keys,
+    group definitions (required repres, inheritance, thumbnail source), review flags,
+    group-review pairing and the presets' error / warning checks (item.check_errors,
+    item.check_warnings). Sets on every item: group_key, group_name (the matched group
+    definition's name, "" for none), group_index, group_error, group_missing_repres. `context` expands tokens (an ItemContext, or the Qt model that
+    inherits it). Returns {group_key: [items]}."""
+    from logic.pairing import unpaired_set
+    config = config or {}
+    template = value(config, "group_by")
+    group_defs = value(config, "group_definitions") or []
+    groups, g_defs = {}, {}
+    for item in items:
+        key = compute_group_key(item, template, context)
+        item.group_key = key
+        groups.setdefault(key, []).append(item)
+
+    rev_exts = review_extensions(config)
+    unpaired = unpaired_set(config.get("unpaired_reviews"))
+    for idx, key in enumerate(sorted(groups)):
+        g_items = groups[key]
+        g_def = find_matching_group_def(g_items, group_defs)
+        g_defs[key] = g_def
+        is_err, missing = validate_group_representations(g_items, g_def, config)
+        for item in g_items:
+            item.group_index = idx
+            item.group_error = is_err
+            item.group_missing_repres = missing
+            item.group_name = (g_def.get("name") or "") if g_def else ""  # matched group definition
+        g_repres = (g_def.get("review_repre", "") or "").split() if g_def else []
+        flag_reviews(g_items, rev_exts, g_repres, unpaired)
+        if g_def:
+            apply_group_inheritance(g_items, g_def)
+            apply_thumbnail_source_inheritance(g_items, g_def)
+        pair_group_reviews(g_items, config)
+        flag_reviews(g_items, rev_exts, g_repres, unpaired)  # pairing may have changed it
+
+    # error / warning checks of the presets (logic/checks.py); after the inheritance,
+    # so checks see the values the item is published with
+    from logic import checks, tokens
+    checks.apply(items, lambda it: (lambda t: tokens.expand(t, it, context)))
+
+    # a group definition can hold back the whole group when one of its repres has errors
+    for key, g_items in groups.items():
+        reason = group_check_block(g_items, g_defs.get(key))
+        for item in g_items:
+            item.group_blocked = reason
+    return groups
+
+
+# Group definition switches (Preferences > Grouping): do not publish any item of the group
+# when an item of these representations has failed Error checks. All on by default.
+GROUP_BLOCK_KEYS = (("no_publish_on_always_errors", "Always"),
+                    ("no_publish_on_optional_errors", "Optional"),
+                    ("no_publish_on_review_errors", "Review"))
+
+
+def _repre_set(text):
+    return {r.strip().lower().lstrip(".") for r in (text or "").split() if r.strip()}
+
+
+def group_check_block(group_items, g_def):
+    """Why the group's items must not be published ("" = they may): an item with failed
+    Error checks (item.check_errors) whose representation is one of the group definition's
+    Always (Always + Always/Convert), Optional or Review repres, where its switch is on."""
+    if not g_def:
+        return ""
+    kinds = {
+        "Always": _repre_set(g_def.get("always_repres")) | _repre_set(g_def.get("always_or_convert_repres")),
+        "Optional": _repre_set(g_def.get("optional_repres")),
+        "Review": _repre_set(g_def.get("review_repre")),
+    }
+    for key, kind in GROUP_BLOCK_KEYS:
+        if not g_def.get(key, True):
+            continue
+        for it in group_items:
+            if not getattr(it, "check_errors", None):
+                continue
+            r = repre_of(it)
+            ext = os.path.splitext(getattr(it, "file_path", "") or "")[1].lower().lstrip(".")
+            hit = r in kinds[kind] or ext in kinds[kind]
+            if kind == "Review" and getattr(it, "is_review_repre", False):
+                hit = True
+            if hit:
+                return (f"{kind} repre '{r or ext}' ({getattr(it, 'label', '')}) has errors - "
+                        f"group '{g_def.get('name', '')}' is not published")
+    return ""

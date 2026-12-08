@@ -10,6 +10,7 @@ logic.scanner.ImageScanner is the same class on a QThread: the callbacks become
 Qt signals and it also makes the preview images the views show.
 """
 import os
+from logic.settings import value
 import time
 import threading
 import traceback
@@ -216,6 +217,7 @@ class ScanCore:
         self._emit("finished", final_items)
 
         self._fetch_metadata(final_items)
+        self._rematch_presets(final_items)
         self._emit("metadata_done")
 
     # ------------------------------------------------------------------
@@ -265,10 +267,10 @@ class ScanCore:
                            for p in plist if isinstance(p, dict) and p.get("Review Suffix")}
         cfg = self.config or {}
         self._pairs = PairIndex(all_files, self.directory, (self.thumb_suffix, *review_suffixes),
-                                name_mode=cfg.get("pair_name_mode", "same"),
-                                review_word=cfg.get("pair_review_folder", "_review"),
-                                thumb_word=cfg.get("pair_thumb_folder", "_thumb"),
-                                max_reviews=cfg.get("pair_max_reviews", 1))
+                                name_mode=value(cfg, "pair_name_mode"),
+                                review_word=value(cfg, "pair_review_folder"),
+                                thumb_word=value(cfg, "pair_thumb_folder"),
+                                max_reviews=value(cfg, "pair_max_reviews"))
         # remembered unpairs: review -> footage files it must not pair with. A sequence
         # is remembered by whichever frame its item showed, so every frame counts.
         unpaired_by_review = {}
@@ -465,16 +467,11 @@ class ScanCore:
             except Exception as e:
                 self._emit("log", f"[Warning] Tag parsing failed for {item.filename}: {e}")
 
-        # 4. preset
-        matched_p = evaluate_preset(first_path, self.presets, p_type, label=item.label) or None
-        item.preset_data = matched_p or {}
-        item.preset_name = matched_p.get("Name") if matched_p else None
-        item.variant = matched_p.get("Variant") if matched_p else None
-        item.product_type = matched_p.get("Product Type") if matched_p else None
-        item.camel_case = matched_p.get("CamelCase", True) if matched_p else True
-        item.representation = matched_p.get("Representation", "{extension}") if matched_p else "{extension}"
-        item.colorspace = matched_p.get("Colorspace", "sRGB") if matched_p else "sRGB"
-        item.rep_tags = matched_p.get("Tags", "passing") if matched_p else "passing"
+        # 4. preset (its Required / Remove checks included, logic/checks.py)
+        item._p_type, item._first_path = p_type, first_path
+        matched_p = evaluate_preset(first_path, self.presets, p_type, label=item.label,
+                                    expand=self._expander(item)) or None
+        self._set_preset_fields(item, matched_p)
 
         # 5. existing thumbnail / review found by pairing (same name, see logic/pairing.py)
         paired_thumb, paired_reviews = self._paired.get(os.path.normcase(os.path.abspath(first_path)), (None, []))
@@ -491,7 +488,29 @@ class ScanCore:
             item.metadata["paired_review"] = item.review_file_path
             item.review_status = "done"
         # 6. otherwise review status from the preset's expected location
-        elif matched_p and matched_p.get("Convert Review", True):
+        else:
+            self._set_review_status(item, matched_p)
+
+        self._fill_metadata(item, thumb_source or first_path)
+
+    @staticmethod
+    def _expander(item):
+        from logic import tokens
+        return lambda template: tokens.expand(template, item)
+
+    @staticmethod
+    def _set_preset_fields(item, matched_p):
+        item.preset_data = matched_p or {}
+        item.preset_name = matched_p.get("Name") if matched_p else None
+        item.variant = matched_p.get("Variant") if matched_p else None
+        item.product_type = matched_p.get("Product Type") if matched_p else None
+        item.camel_case = matched_p.get("CamelCase", True) if matched_p else True
+        item.representation = matched_p.get("Representation", "{extension}") if matched_p else "{extension}"
+        item.colorspace = matched_p.get("Colorspace", "sRGB") if matched_p else "sRGB"
+        item.rep_tags = matched_p.get("Tags", "passing") if matched_p else "passing"
+
+    def _set_review_status(self, item, matched_p):
+        if matched_p and matched_p.get("Convert Review", True):
             rev = item_paths.find_existing_review(item.file_path, item.is_sequence, self.directory, matched_p)
             if rev:
                 item.review_file_path = rev
@@ -501,7 +520,29 @@ class ScanCore:
         else:
             item.review_status = "do not convert"
 
-        self._fill_metadata(item, thumb_source or first_path)
+    def _rematch_presets(self, items):
+        """After the metadata is read: presets with Required / Remove checks may now
+        match differently (codec, resolution...). Returns how many items changed."""
+        from logic.checks import has_preset_checks
+        if not has_preset_checks(self.presets):
+            return 0
+        n = 0
+        for item in items:
+            p_type = getattr(item, "_p_type", None)
+            if not p_type:
+                continue
+            new = evaluate_preset(getattr(item, "_first_path", item.file_path), self.presets, p_type,
+                                  label=item.label, expand=self._expander(item)) or None
+            if (new or {}) is (item.preset_data or {}) or (new or {}) == (item.preset_data or {}):
+                continue
+            self._set_preset_fields(item, new)
+            if not (item.metadata or {}).get("paired_review"):
+                self._set_review_status(item, new)
+            n += 1
+            self._emit("item_updated", item)
+        if n:
+            self._emit("log", f"Checks: {n} item(s) got another preset once the metadata was read.")
+        return n
 
     # ------------------------------------------------------------------
     def _fetch_metadata(self, final_items):

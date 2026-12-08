@@ -88,6 +88,9 @@ class _Settings:
     def review_target_path(self, item):
         return ""
 
+    def thumb_target_path(self, item):
+        return ""
+
 
 class _Resolver:
     def __init__(self, item, settings):
@@ -298,6 +301,14 @@ class _Resolver:
     def t_version_collision(self):
         return _s(getattr(self.item, "version_collision", "None"))
 
+    def t_error(self):
+        """Messages of the failed Error checks (logic/checks.py), joined by '; '."""
+        return "; ".join(getattr(self.item, "check_errors", None) or [])
+
+    def t_warning(self):
+        """Messages of the failed Warning checks, joined by '; '."""
+        return "; ".join(getattr(self.item, "check_warnings", None) or [])
+
     def t_ingest_status(self):
         return getattr(self.item, "ingest_status", "unknown")
 
@@ -349,6 +360,7 @@ class _Resolver:
     def t_prefs_thumb_path(self): return self.s.prefs_thumb_path(self.item) if hasattr(self.s, "prefs_thumb_path") else ""
     def t_prefs_review_path(self): return self.s.prefs_review_path(self.item) if hasattr(self.s, "prefs_review_path") else ""
     def t_review_target_path(self): return self.s.review_target_path(self.item) if hasattr(self.s, "review_target_path") else ""
+    def t_thumb_target_path(self): return self.s.thumb_target_path(self.item) if hasattr(self.s, "thumb_target_path") else ""
 
     def _abs(self, p):
         return os.path.abspath(p).replace("\\", "/") if p else ""

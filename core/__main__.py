@@ -43,7 +43,13 @@ def main(argv=None):
         print(f"{it.category:22} {it.label:40} v{it.effective_version:<4} "
               f"folder={md.get('folder_name', '')} task={md.get('task_name', '')} "
               f"product={s.product_name(it)}")
-    print(f"{len(items)} item(s)", file=sys.stderr)
+        for msg in getattr(it, "check_errors", None) or []:
+            print(f"    ERROR: {msg}")
+        for msg in getattr(it, "check_warnings", None) or []:
+            print(f"    WARNING: {msg}")
+    n_err = sum(1 for it in items if getattr(it, "check_errors", None))
+    n_warn = sum(1 for it in items if getattr(it, "check_warnings", None))
+    print(f"{len(items)} item(s), {n_err} with check errors, {n_warn} with warnings", file=sys.stderr)
     if args.csv:
         s.export_csv(items, args.csv)
         print(f"CSV written: {args.csv}", file=sys.stderr)

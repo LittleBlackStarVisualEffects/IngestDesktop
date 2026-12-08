@@ -64,6 +64,8 @@ class QueueModel(QAbstractTableModel):
     def _accepts(self, item):
         if item.review_status == "do not convert":
             return False
+        if getattr(item, "is_review", False):
+            return False  # a review movie is the review of its footage, not a conversion job
         if self.selected_only and item not in self.selected_items:
             return False
         f = self.status_filter

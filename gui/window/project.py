@@ -293,7 +293,7 @@ class ProjectMixin:
             if "show_frames" in cv:
                 ta.btn_show_frames.setChecked(bool(cv["show_frames"]))
             if "show_info" in cv:
-                ta.set_show_info(bool(cv["show_info"]), shift=False)  # saved positions already have the room
+                ta.set_show_info(bool(cv["show_info"]))
             if "show_reviews" in cv and ta.btn_show_reviews.isChecked() != bool(cv["show_reviews"]):
                 ta.btn_show_reviews.setChecked(bool(cv["show_reviews"]))  # re-lays out the canvas
             if cv.get("arrange"):
@@ -513,14 +513,16 @@ class ProjectMixin:
             # Paired reviews take AYON path / variant / version / comment from their main file again
             from logic.image_model import link_pairs_from_metadata
             link_pairs_from_metadata(reconstructed_items)
-            if "unpaired_reviews" in project_data:
-                self.config["unpaired_reviews"] = list(project_data.get("unpaired_reviews") or [])
-            if "unpaired_thumbnails" in project_data:
-                self.config["unpaired_thumbnails"] = list(project_data.get("unpaired_thumbnails") or [])
-            if "manual_pairs" in project_data:
-                self.config["manual_pairs"] = list(project_data.get("manual_pairs") or [])
-            if "manual_thumbnails" in project_data:
-                self.config["manual_thumbnails"] = list(project_data.get("manual_thumbnails") or [])
+            # the project's pairing decisions become the decisions of its folder
+            # (pairing.json); an older project without them uses what is stored
+            from logic.settings import RUNTIME_KEYS
+            from utils import expand_env_vars
+            proj_root = expand_env_vars(project_data.get("source_folder", "") or "")
+            if any(k in project_data for k in RUNTIME_KEYS):
+                self.set_pairing_decisions(
+                    proj_root, {k: list(project_data.get(k) or []) for k in RUNTIME_KEYS})
+            else:
+                self.load_pairing_decisions(proj_root)
 
             # Save the loaded positions, selection states, and z-values before resetting the model
             saved_positions = {it.file_path: it.position for it in reconstructed_items}

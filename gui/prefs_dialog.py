@@ -8,6 +8,8 @@ from gui.preset_widget import PresetWidget
 from gui.group_widget import GroupWidget
 from gui.tooltips import tip, CATEGORY_TIPS
 
+from logic.settings import value
+
 class PreferencesDialog(QDialog):
     applied = Signal(object)
     
@@ -172,6 +174,11 @@ class PreferencesDialog(QDialog):
         self.ignore_validators = QCheckBox("Ignore Validators")
         self.ignore_validators.setChecked(self.config.get("ayon_ignore_validators", True))
         
+        self.publish_skip_check_errors = QCheckBox("Do not publish rows with error")
+        self.publish_skip_check_errors.setChecked(bool(value(self.config, "publish_skip_check_errors")))
+        self.publish_skip_check_warnings = QCheckBox("Do not publish rows with warning")
+        self.publish_skip_check_warnings.setChecked(bool(value(self.config, "publish_skip_check_warnings")))
+
         self.ingest_check = QCheckBox("Ingest Check")
         self.ingest_check.setChecked(self.config.get("ayon_ingest_check", True))
         
@@ -208,6 +215,8 @@ class PreferencesDialog(QDialog):
         self.ayon_form.addRow("CSV Ingest Task:", self.csv_ingest_task)
         self.ayon_form.addRow("CSV Preset:", self.csv_preset)
         self.ayon_form.addRow(self.ignore_validators)
+        self.ayon_form.addRow(self.publish_skip_check_errors)
+        self.ayon_form.addRow(self.publish_skip_check_warnings)
         self.ayon_form.addRow(self.ingest_check)
         self.ayon_form.addRow(self.get_ayon_thumbnails)
         self.ayon_form.addRow("AYON Thumbnails Cache:", self.cache_folder_layout)
@@ -572,8 +581,19 @@ class PreferencesDialog(QDialog):
         self.timeout_seconds.setRange(0, 3600)
         self.timeout_seconds.setSuffix(" sec")
         self.timeout_seconds.setSpecialValueText("No timeout")
-        self.timeout_seconds.setValue(self.config.get("timeout_seconds", 6))
-        self.thumbs_form.addRow("Timeout seconds:", self.timeout_seconds)
+        self.timeout_seconds.setValue(self.config.get("timeout_seconds", 300))
+        self.rescan_after_conversions = QCheckBox("Rescan after conversions")
+        self.rescan_after_conversions.setChecked(self.config.get("rescan_after_conversions", True))
+        self.thumbs_form.addRow("", self.rescan_after_conversions)
+        self.timeout_enabled = QCheckBox("Timeout")
+        self.timeout_enabled.setChecked(self.config.get("timeout_enabled", True))
+        self.timeout_enabled.toggled.connect(self.timeout_seconds.setEnabled)
+        self.timeout_seconds.setEnabled(self.timeout_enabled.isChecked())
+        timeout_row = QHBoxLayout()
+        timeout_row.addWidget(self.timeout_enabled)
+        timeout_row.addWidget(self.timeout_seconds)
+        timeout_row.addStretch()
+        self.thumbs_form.addRow("Timeout seconds:", timeout_row)
 
         self.thumbs_layout.addLayout(self.thumbs_form)
         self.thumbs_layout.addStretch()
@@ -668,7 +688,7 @@ class PreferencesDialog(QDialog):
         self.default_thumb_size.setSuffix(" px")
         self.default_thumb_size.setValue(self.config.get("default_thumb_size", 150))
 
-        self.label_regex = QLineEdit(self.config.get("label_allowed_chars", "^[a-zA-Z0-9_\\-\\.\\s]*$"))
+        self.label_regex = QLineEdit(self.config.get("label_allowed_chars", "^[a-zA-Z_0-9-]+$"))
         
 
         self.disable_inline_video = QCheckBox("Disable Inline Video Player (Always use default system player)")
@@ -894,7 +914,11 @@ class PreferencesDialog(QDialog):
         self.secrets_tab = QWidget()
         self.secrets_layout = QVBoxLayout(self.secrets_tab)
         self.secrets_form = QFormLayout()
-        
+        self._build_accounts()
+        fallback = QLabel("<b>Fallback</b> - used when not signed in above (stored in secrets.json):")
+        fallback.setWordWrap(True)
+        self.secrets_form.addRow(fallback)
+
         self.api_key = QLineEdit(self.secrets.get("ayon_api_key", ""))
         self.api_key.setEchoMode(QLineEdit.Password)
         self.secrets_form.addRow("AYON API Key:", self.api_key)
@@ -1003,8 +1027,8 @@ class PreferencesDialog(QDialog):
         for it in (getattr(model, "items", None) or []):
             fp = getattr(it, "file_path", "")
             if fp and not getattr(it, "is_ayon_item", False):
-                names.append(os.path.basename(fp))
-        NamingWizard(self, names).exec()
+                names.append(fp.replace("\\", "/"))  # full paths: Folder +N / -N need them
+        NamingWizard(self, names, scan_folder=getattr(model, "source_folder", "") or "").exec()
 
     @staticmethod
     def _mark_regex(field):
@@ -1218,6 +1242,93 @@ class PreferencesDialog(QDialog):
     def _on_apply(self):
         self.applied.emit(self.get_settings())
 
+    # -- Accounts: AYON / ftrack sign-in kept in the Windows Credential Manager -------------
+    def _build_accounts(self):
+        from PySide6.QtWidgets import QGroupBox, QGridLayout
+        from logic import credentials as cred
+        box = QGroupBox("Accounts (Windows Credential Manager)")
+        box.setToolTip("Sign in once: the AYON session and the ftrack API key are kept in the Windows "
+                       "Credential Manager, only for your Windows user. Started by the AYON launcher, "
+                       "its environment is used instead.")
+        grid = QGridLayout(box)
+        self.account_rows = {}
+        for row, (kind, title) in enumerate(((cred.AYON, "AYON"), (cred.FTRACK, "ftrack"))):
+            status = QLabel("")
+            status.setWordWrap(True)
+            btn_in = QPushButton("Sign in...")
+            btn_out = QPushButton("Sign out")
+            btn_in.setToolTip(f"Sign in to {title}; kept in the Windows Credential Manager for your Windows user.")
+            btn_out.setToolTip(f"Forget the {title} sign-in kept in the Windows Credential Manager"
+                               + (" and end the session." if kind == cred.AYON else "."))
+            btn_in.clicked.connect(lambda _=False, k=kind: self._sign_in(k))
+            btn_out.clicked.connect(lambda _=False, k=kind: self._sign_out(k))
+            grid.addWidget(QLabel(f"<b>{title}:</b>"), row, 0)
+            grid.addWidget(status, row, 1)
+            grid.addWidget(btn_in, row, 2)
+            grid.addWidget(btn_out, row, 3)
+            self.account_rows[kind] = (status, btn_in, btn_out)
+        grid.setColumnStretch(1, 1)
+        self.lbl_keyring = QLabel("")
+        self.lbl_keyring.setWordWrap(True)
+        self.lbl_keyring.setStyleSheet("color: #ff9060;")
+        grid.addWidget(self.lbl_keyring, 2, 0, 1, 4)
+        self.secrets_layout.addWidget(box)
+        self._refresh_accounts()
+
+    def _account_config(self):
+        """secrets.json / install.json values with what is typed in this dialog right now."""
+        cfg = dict(self.secrets)
+        for key, widget in (("ayon_server_url", "server_url"), ("ayon_api_key", "api_key"),
+                            ("ftrack_server", "ftrack_server"), ("ftrack_api_user", "ftrack_user"),
+                            ("ftrack_api_key", "ftrack_key")):
+            w = getattr(self, widget, None)
+            if w is not None:
+                cfg[key] = w.text()
+        return cfg
+
+    def _refresh_accounts(self):
+        from logic import credentials as cred
+        creds = cred.resolve(self._account_config())
+        ok = cred.keyring_available()
+        self.lbl_keyring.setText("" if ok else "The Windows Credential Manager is not available (the keyring "
+                                               "module is missing), so a sign-in cannot be kept: the fallback "
+                                               "below is used.")
+        self.lbl_keyring.setVisible(not ok)
+        for kind, (status, btn_in, btn_out) in self.account_rows.items():
+            status.setText(cred.describe(creds, kind))
+            source = creds["sources"].get(kind)
+            btn_in.setVisible(source != cred.SOURCE_ENV)
+            btn_in.setEnabled(ok)
+            btn_out.setVisible(source == cred.SOURCE_KEYRING)
+
+    def _sign_in(self, kind):
+        from logic import credentials as cred
+        from gui.sign_in_dialogs import AyonSignInDialog, FtrackSignInDialog
+        cfg = self._account_config()
+        creds = cred.resolve(cfg)
+        url = creds["ayon_url"] if kind == cred.AYON else creds["ftrack_url"]
+        dialog = AyonSignInDialog(url, self) if kind == cred.AYON else FtrackSignInDialog(url, self)
+        if dialog.exec():
+            self._refresh_accounts()
+            self._accounts_changed(kind)
+
+    def _sign_out(self, kind):
+        from logic import credentials as cred
+        creds = cred.resolve(self._account_config())
+        if kind == cred.AYON:
+            cred.ayon_logout(creds["ayon_url"])
+        else:
+            cred.clear_ftrack(creds["ftrack_url"])
+        self._refresh_accounts()
+        self._accounts_changed(kind)
+
+    def _accounts_changed(self, kind):
+        """AYON sign-in / sign-out: the main window connects again right away."""
+        from logic import credentials as cred
+        win = self.parent()
+        if kind == cred.AYON and win is not None and hasattr(win, "refresh_ayon_async"):
+            win.refresh_ayon_async(reconnect=True)
+
     def get_settings(self):
         presets = {}
         extensions = {}
@@ -1258,6 +1369,8 @@ class PreferencesDialog(QDialog):
             "default_fps": self.default_fps.value(),
             "use_fps_from_metadata": self.use_fps_from_metadata.isChecked(),
             "timeout_seconds": self.timeout_seconds.value(),
+            "timeout_enabled": self.timeout_enabled.isChecked(),
+            "rescan_after_conversions": self.rescan_after_conversions.isChecked(),
             "age_source": self.age_source.currentText(),
             "label_allowed_chars": self.label_regex.text(),
             "item_info_align": self.item_info_align.currentText(),
@@ -1335,6 +1448,8 @@ class PreferencesDialog(QDialog):
             "ayon_csv_preset": self.csv_preset.text(),
             "ayon_ignore_validators": self.ignore_validators.isChecked(),
             "ayon_ingest_check": self.ingest_check.isChecked(),
+            "publish_skip_check_errors": self.publish_skip_check_errors.isChecked(),
+            "publish_skip_check_warnings": self.publish_skip_check_warnings.isChecked(),
             "ayon_version_status": self.ayon_version_status.text(),
             "set_version_status_after_check": self.set_version_status_after_check.isChecked(),
             "play_sounds": self.play_sounds.isChecked(),

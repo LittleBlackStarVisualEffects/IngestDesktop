@@ -113,6 +113,7 @@ class PublishMixin:
         """Handle Show Grouped toggle from spreadsheet panel toolbar."""
         if hasattr(self, "model") and self.model:
             self.model.show_grouped = checked
+            self.model.headerDataChanged.emit(Qt.Horizontal, 6, 6)  # Group By <-> Group Name
         self._update_grouping_and_inheritance()
         if hasattr(self, "spreadsheet"):
             self.spreadsheet._apply_row_heights()  # group gaps appear / disappear
@@ -122,48 +123,39 @@ class PublishMixin:
         if not hasattr(self, "model") or not self.model or not self.model.items:
             return
 
-        group_by_template = self.config.get("group_by", "{folder_name}{task_name}{variant}{version}")
-        group_defs = self.config.get("group_definitions", [])
-
-        groups = {}
-        for item in self.model.items:
-            key = compute_group_key(item, group_by_template, self.model)
-            item.group_key = key
-            groups.setdefault(key, []).append(item)
-
-        from logic.grouping_engine import flag_reviews, review_extensions
-        from logic.pairing import unpaired_set
-        rev_exts = review_extensions(self.config)
-        unpaired = unpaired_set(self.config.get("unpaired_reviews"))
-        group_keys = sorted(groups.keys())
-        for idx, key in enumerate(group_keys):
-            g_items = groups[key]
-            g_def = find_matching_group_def(g_items, group_defs)
-            is_err, missing = validate_group_representations(g_items, g_def, self.config)
-
-            for item in g_items:
-                item.group_index = idx
-                item.group_error = is_err
-                item.group_missing_repres = missing
-            g_repres = (g_def.get("review_repre", "") or "").split() if g_def else []
-            flag_reviews(g_items, rev_exts, g_repres, unpaired)  # logic/grouping_engine.py
-
-            if g_def:
-                apply_group_inheritance(g_items, g_def)
-                apply_thumbnail_source_inheritance(g_items, g_def)
-
-            pair_group_reviews(g_items, self.config)
-            flag_reviews(g_items, rev_exts, g_repres, unpaired)  # pairing may have changed it
+        from logic.grouping_engine import apply_grouping
+        apply_grouping(self.model.items, self.config, self.model)  # same pass as core.Session
 
         if getattr(self.model, "show_grouped", False):
             self.model.items.sort(key=lambda it: (getattr(it, "group_index", 0), getattr(it, "representation", "") or ""))
 
         self.model.layoutChanged.emit()
         self.model.order_pairs()  # paired reviews right below their main file, whatever the sort
+        if hasattr(self, "filter_panel"):
+            self.filter_panel.tree.viewport().update()  # check frames follow the new results
         if hasattr(self, "spreadsheet"):
             self.spreadsheet.update_filtering()
         if hasattr(self, "thumb_area"):
             self.thumb_area.rearrange_items()
+
+    def refresh_checks(self, log=True):
+        """Run the presets' error / warning checks again (logic/checks.py) - after the
+        metadata arrived, or after the presets changed - and repaint the rows."""
+        if not getattr(self, "model", None) or not self.model.items:
+            return 0, 0
+        from logic import checks
+        n_err, n_warn = checks.apply(
+            self.model.items, lambda it: (lambda t: self.model.expand_tokens(t, it)))
+        self.model.layoutChanged.emit()
+        if hasattr(self, "spreadsheet"):
+            self.spreadsheet.update_filtering()
+        if hasattr(self, "filter_panel"):
+            self.filter_panel.tree.viewport().update()  # red / orange frames, tooltips
+        if log and (n_err or n_warn):
+            self.log_message(f"Checks: {n_err} item(s) with errors, {n_warn} with warnings "
+                             f"(hover a red / orange row for the reason).",
+                             "warning" if not n_err else "error")
+        return n_err, n_warn
 
     def _validate_tagged_items(self, tagged_items):
         """Run duplicity, version collision, and grouping representation checks and return (valid_items, dup_groups, collision_details)."""
@@ -190,6 +182,42 @@ class PublishMixin:
             for item in group_blocked_set:
                 missing_str = ", ".join(getattr(item, "group_missing_repres", []))
                 self.log_message(f"  - Item '{item.label}' (Group '{item.group_key}') missing representations: {missing_str}", "warning")
+
+        # 0b. Failed checks of the presets (logic/checks.py); Preferences > AYON decides
+        # whether rows with errors / warnings are left out of the publish and the CSV
+        from logic.settings import value
+        skip_err = bool(value(self.config, "publish_skip_check_errors"))
+        skip_warn = bool(value(self.config, "publish_skip_check_warnings"))
+        check_blocked = set()
+        errored = [it for it in tagged_items if getattr(it, "check_errors", None)]
+        if errored:
+            if skip_err:
+                check_blocked.update(errored)
+            self.log_message(f"Checks: {len(errored)} item(s) have errors - "
+                             + ("not published." if skip_err else "published anyway (Preferences > AYON)."),
+                             "error")
+            for item in sorted(errored, key=lambda i: i.label or ""):
+                for msg in item.check_errors:
+                    self.log_message(f"  - {item.label}: {msg}", "error")
+        warned = [it for it in tagged_items if getattr(it, "check_warnings", None)]
+        if warned:
+            if skip_warn:
+                check_blocked.update(warned)
+            self.log_message(f"Checks: {len(warned)} item(s) have warnings - "
+                             + ("not published (Preferences > AYON)." if skip_warn else "published."),
+                             "warning")
+            for item in sorted(warned, key=lambda i: i.label or ""):
+                for msg in item.check_warnings:
+                    self.log_message(f"  - {item.label}: {msg}", "warning")
+        group_blocked_set |= check_blocked
+
+        # 0c. Group definitions that hold back the whole group (Preferences > Grouping)
+        held = [it for it in tagged_items if getattr(it, "group_blocked", "")]
+        if held:
+            self.log_message(f"Groups: {len(held)} item(s) not published - a repre of their group has errors.", "error")
+            for reason in sorted({it.group_blocked for it in held}):
+                self.log_message(f"  - {reason}", "error")
+            group_blocked_set |= set(held)
 
         # 1. Run Duplicity Test (if enabled)
         duplicate_set = set()
@@ -500,10 +528,45 @@ class PublishMixin:
         def col(*names):
             return next((cols[n] for n in names if n in cols), -1)
         pdf_path = os.path.splitext(csv_path)[0] + "_notChecked.pdf"
+        self._last_report_path = None
         self.generate_ingest_pdf_report(pdf_path, rows, list(headers) + ["Check"],
                                         col("file path", "filepath"),
                                         col("ayon path", "folder path", "folder_path"),
                                         col("version", "v"), self._ingest_item_map(valid_items))
+        if getattr(self, "_last_report_path", None):
+            self._offer_report(self._last_report_path,
+                               f"Publish finished. Ingest Check did not run ({reason}).")
+
+    # -- the PDF report ---------------------------------------------------------
+    def open_report(self, path):
+        """Open the PDF report in the default viewer."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        if not path or not os.path.exists(path):
+            self.log_message(f"Report not found: {path}", "error")
+            return False
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        return True
+
+    def _offer_report(self, path, text):
+        """Ask whether to open the report that was just written."""
+        if os.environ.get("INGESTDESKTOP_NO_DIALOGS"):
+            print(f"[Publish] {text} Report: {path}")
+            return
+        from PySide6.QtWidgets import QMessageBox
+        import html as html_lib
+        box = QMessageBox(self)
+        box.setWindowTitle("Publish Report")
+        box.setText(f"{html_lib.escape(text)}<br/><br/><b>PDF report:</b> {html_lib.escape(path)}"
+                    "<br/><br/>Open the report?")
+        box.setIconPixmap(self.style().standardIcon(QStyle.SP_MessageBoxInformation).pixmap(48, 48))
+        btn_open = box.addButton("Open Report", QMessageBox.AcceptRole)
+        box.addButton("Close", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_open)
+        play_notification_sound(self.config)
+        box.exec()
+        if box.clickedButton() is btn_open:
+            self.open_report(path)
 
     def _on_publish_finished(self, csv_path, valid_items):
         self.log_message("Publish process finished.", "success")
@@ -743,7 +806,19 @@ class PublishMixin:
         else:
             msg.setIconPixmap(self.style().standardIcon(std_icon).pixmap(48, 48))
 
-        msg.exec()
+        btn_open = None
+        report = getattr(self, "_last_report_path", None)
+        if report:
+            btn_open = msg.addButton("Open Report", QMessageBox.AcceptRole)
+            msg.addButton("Close", QMessageBox.RejectRole)
+            msg.setDefaultButton(btn_open)
+
+        if os.environ.get("INGESTDESKTOP_NO_DIALOGS"):
+            print(f"[Publish] Ingest Check: {ok_count} OK, {fail_count} failed. Report: {report}")
+        else:
+            msg.exec()
+            if btn_open is not None and msg.clickedButton() is btn_open:
+                self.open_report(report)
 
         # Hide the LOG window when pressing OK / closing the summary popup
         self.log_console.hide()

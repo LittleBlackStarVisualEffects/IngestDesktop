@@ -81,11 +81,56 @@ class SettingsMixin:
         if session:
             flat_session = prefs_io.flatten(session)
             config.update({k: v for k, v in flat_session.items() if k in prefs_io.SESSION})
+            self._migrate_pairing_from_session(flat_session)
 
         self._migrate_keys_to_secrets(config)
         prefs_io.with_aliases(config)
         self.load_prefs_elapsed = time.perf_counter() - start_time
         return config
+
+    # -- pairing decisions (logic/pairing_store.py) ---------------------------------
+    def _migrate_pairing_from_session(self, flat_session):
+        """Pairing decisions used to be kept in session.json: move them into pairing.json
+        once (session.json drops them at its next save)."""
+        from logic import pairing_store
+        old = pairing_store.from_config(flat_session)
+        if any(old.values()) and not os.environ.get("INGESTDESKTOP_NO_SAVE"):
+            try:
+                pairing_store.add_to_store(self._settings_dir(), old)
+                print(f"[Prefs] Pairing decisions moved from session.json to {pairing_store.STORE_NAME}")
+            except Exception as e:
+                print(f"Error moving pairing decisions to {pairing_store.STORE_NAME}: {e}")
+
+    def load_pairing_decisions(self, root):
+        """Put the remembered pairing decisions of the folder `root` into the config
+        (what the scan and the pairing menus use)."""
+        from logic import pairing_store
+        self._pairing_root = root or ""
+        try:
+            lists = pairing_store.load_for(self._settings_dir(), root)
+        except Exception as e:
+            print(f"Error reading {pairing_store.STORE_NAME}: {e}")
+            lists = pairing_store.empty()
+        pairing_store.to_config(self.config, lists)
+
+    def set_pairing_decisions(self, root, lists, store=True):
+        """The decisions of `root` are `lists` (opening a project file)."""
+        from logic import pairing_store
+        self._pairing_root = root or ""
+        pairing_store.to_config(self.config, lists)
+        if store:
+            self.store_pairing_decisions()
+
+    def store_pairing_decisions(self):
+        """Write the decisions of the loaded folder into pairing.json (others are kept)."""
+        root = getattr(self, "_pairing_root", "")
+        if not root or os.environ.get("INGESTDESKTOP_NO_SAVE"):
+            return
+        from logic import pairing_store
+        try:
+            pairing_store.store_for(self._settings_dir(), pairing_store.from_config(self.config), root)
+        except Exception as e:
+            print(f"Error saving {pairing_store.STORE_NAME}: {e}")
 
     def _migrate_keys_to_secrets(self, config_dict):
         """Move per-machine keys (paths, credentials) from a config dict into install.json."""
@@ -121,10 +166,10 @@ class SettingsMixin:
         for _key, problem in schema.validate(self.config):
             self.log_message(f"Preferences: {problem}", "warning")
         # Apply label regex
-        label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z0-9_\\-\\.\\s]*$")
+        label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z_0-9-]+$")
         # Upgrade old strict regex if found
         if label_regex == "^[a-zA-Z_-]*$":
-            label_regex = "^[a-zA-Z0-9_\\-\\.\\s]*$"
+            label_regex = "^[a-zA-Z_0-9-]+$"
             self.config["label_allowed_chars"] = label_regex
             
         self.model.label_allowed_regex = label_regex
@@ -227,7 +272,8 @@ class SettingsMixin:
             elif cat == "Still": p_type = "stills"
             elif cat == "Video": p_type = "videos"
             
-            matched_p = evaluate_preset(item.file_path, presets, p_type, label=item.label)
+            matched_p = evaluate_preset(item.file_path, presets, p_type, label=item.label,
+                                        expand=lambda t, it=item: self.model.expand_tokens(t, it))
             if matched_p:
                 item.preset_name = matched_p.get("Name")
                 item.variant = matched_p.get("Variant")
@@ -272,6 +318,7 @@ class SettingsMixin:
                     item.frame_start = video_start
                     item.frame_end = video_start
             
+        self.refresh_checks(log=False)  # the presets' checks may have changed
         self.model.layoutChanged.emit()
 
     def _open_last_session_or_scan(self):
@@ -342,7 +389,7 @@ class SettingsMixin:
         self.thumb_area.high_res_size = self.config.get("thumb_size", 512)
         
         # Apply label regex update
-        label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z0-9_\\-\\.\\s]*$")
+        label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z_0-9-]+$")
         self.model.label_allowed_regex = label_regex
         self.thumb_area.update_label_validator(label_regex)
         
@@ -372,9 +419,11 @@ class SettingsMixin:
             self.save_config()
             self.save_secrets()
             
-        self._update_model_presets()
+        self._update_model_presets()   # tags parsed again with the new rules, presets matched again
         self.model.rebuild_version_stacks()
         self.update_preset_dropdown()
+        # group keys, review inheritance and checks follow the new values
+        self._update_grouping_and_inheritance()
         
         self.csv_preview_model.refresh_config(self.config)
 
@@ -421,7 +470,47 @@ class SettingsMixin:
         self.config["thumbnail_size"] = value
         self.save_config()
 
+    # Panel toggle buttons remembered between sessions (session.json): config key ->
+    # "panel.button". Not remembered: Selected Only (spreadsheet) and Maximize.
+    GUI_TOGGLES = (
+        ("canvas_show_reviews", "thumb_area.btn_show_reviews"),
+        ("show_reviews", "spreadsheet.btn_show_reviews"),
+        ("sheet_tagged_only", "spreadsheet.btn_tagged_only"),
+        ("sheet_assigned_only", "spreadsheet.btn_assigned_only"),
+        ("sheet_show_grouped", "spreadsheet.btn_show_grouped"),
+        ("sheet_csv", "spreadsheet.btn_csv"),
+        ("files_show_reviews", "filter_panel.btn_show_reviews"),
+        ("files_unfold", "filter_panel.btn_unfold"),
+        ("ayon_assigned_only", "ayon_panel.btn_assigned_only"),
+        ("ayon_show_representations", "ayon_panel.btn_show_representations"),
+        ("ayon_hide_products", "ayon_panel.btn_hide_products"),
+    )
+
+    def _toggle_button(self, path):
+        obj = self
+        for part in path.split("."):
+            obj = getattr(obj, part, None)
+            if obj is None:
+                return None
+        return obj if hasattr(obj, "isChecked") else None
+
+    def _gather_toggles(self):
+        for key, path in self.GUI_TOGGLES:
+            btn = self._toggle_button(path)
+            if btn is not None:
+                self.config[key] = btn.isChecked()
+
+    def _restore_toggles(self):
+        """Set the remembered toggles; their own handlers apply them (filtering, layout)."""
+        for key, path in self.GUI_TOGGLES:
+            value = self.config.get(key)
+            btn = self._toggle_button(path)
+            if btn is None or value is None or btn.isChecked() == bool(value):
+                continue
+            btn.setChecked(bool(value))
+
     def _gather_gui_state(self):
+        self._gather_toggles()
         # 1. AYON Panel
         if hasattr(self, "ayon_panel") and self.ayon_panel:
             project_name = self.ayon_panel.combo_project.currentText()
@@ -524,7 +613,7 @@ class SettingsMixin:
             self.thumb_area.btn_show_text.setChecked(show_text)
             self.thumb_area._on_show_text_toggled(show_text)
             self.thumb_area.set_info_align(self.config.get("item_info_align", "Top"))
-            self.thumb_area.set_show_info(self.config.get("thumbnails_show_info", False), shift=False)
+            self.thumb_area.set_show_info(self.config.get("thumbnails_show_info", False))
             self.thumb_area.btn_show_frames.setChecked(self.config.get("thumbnails_show_frames", True))
             
             player_mode = self.config.get("player_mode", "stop")
@@ -558,6 +647,9 @@ class SettingsMixin:
             }
             self.filter_panel.set_toggle_states(toggles)
             self.filter_panel.set_hidden_categories(self.config.get("filter_hidden_categories", []) or [])
+
+        # panel toggles (Show Reviews in every panel, spreadsheet / AYON filters)
+        self._restore_toggles()
 
         # 4. Validation Checkboxes
         if hasattr(self, "chk_check_versions") and self.chk_check_versions:
@@ -594,6 +686,7 @@ class SettingsMixin:
             prefs_io.write_json_atomic(self._app_file("session.json"), prefs_io.session_state(self.config))
         except Exception as e:
             print(f"Error saving session.json: {e}")
+        self.store_pairing_decisions()
         if self.secrets.get("presets_folder"):
             try:
                 prefs_io.write_json_atomic(self._user_prefs_path(), prefs)
@@ -706,7 +799,8 @@ class SettingsMixin:
             self._migrate_keys_to_secrets(preset_prefs)
 
             # Start from defaults so a preset never inherits stray values, keep the session.
-            session = {k: self.config[k] for k in prefs_io.SESSION if k in self.config}
+            keep = tuple(prefs_io.SESSION) + prefs_io.RUNTIME_KEYS  # + the folder's pairing decisions
+            session = {k: self.config[k] for k in keep if k in self.config}
             new_config = prefs_io.defaults()
             new_config.update(preset_prefs)
             new_config.update(session)

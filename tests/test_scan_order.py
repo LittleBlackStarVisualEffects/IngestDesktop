@@ -67,7 +67,8 @@ class TestScannerGrouping(unittest.TestCase):
         self.touch("sq01_sh010_comp_main_v001.png")
         presets = {"stills": [{"Name": "PNG", "Filter By": "Extension", "Filter": "png",
                                "Variant": "{variant_parsed}", "Representation": "png"}]}
-        cfg = {"folder_regex": r"^[^_]*_([^_]*)_", "variant_regex": r"^[^_]*_[^_]*_[^_]*_([^_]*)"}
+        cfg = {"folder_regex": r"^[^_]*_([^_]*)_", "variant_regex": r"^[^_]*_[^_]*_[^_]*_([^_]*)",
+               "variant_parse": "File Name Only", "variant_capitalization": "Keep Original"}
         it = self.build(presets=presets, config=cfg)[0]
         self.assertTrue(getattr(it, "_tags_parsed", False))
         self.assertEqual(it.metadata.get("folder_name"), "sh010")

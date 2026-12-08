@@ -3,6 +3,7 @@
 Mixin of MainWindow (gui/main_window.py): methods use the window's
 attributes (self.model, self.config, self.thumb_area, ...).
 """
+from logic.settings import timeout_seconds as prefs_timeout
 import os
 import re
 import json
@@ -67,7 +68,7 @@ class ScanMixin:
             thumb_format=self.config.get("thumb_format", ".jpg"),
             thumb_location=self.config.get("thumb_location", "Relative to Source Folder"),
             thumb_location_path=self.config.get("thumb_location_path", "_thumbs"),
-            timeout=self.config.get("timeout_seconds", 6),
+            timeout=prefs_timeout(self.config),
             default_fps=self.config.get("default_fps", 25.0),
             use_fps_from_metadata=self.config.get("use_fps_from_metadata", True),
             drawing_cache_location=self.config.get("drawing_cache_location", "relative to source folder"),
@@ -80,6 +81,7 @@ class ScanMixin:
 
     def _start_post_scan_work(self, new_items):
         """Runs once metadata (fps, frame range, thumbnail time) is known for the scan."""
+        self.refresh_checks()  # checks on metadata ({metadata.compression}...) now have values
         if not new_items:
             self.trigger_ayon_thumbnail_downloads()
             return
@@ -110,6 +112,7 @@ class ScanMixin:
         self.filter_panel.set_root_folder(directory)
         self.top_bar.set_path(directory)
         
+        self.load_pairing_decisions(directory)  # remembered Unpair / Pair of this folder
         self.scanner = self._make_scanner(directory)
         # Ignore results from a scanner that was superseded by a newer scan
         # (its signal may already be queued when we cancel it).

@@ -63,6 +63,17 @@ class TestQueueDialog(unittest.TestCase):
     def _cell(self, item, col):
         return self.dlg.queue.data(self.dlg.queue.index(self.dlg.queue.row_of(item), col))
 
+    def test_reviews_are_not_rows(self):
+        rev = ImageItem("D:/F/ok_review.mp4", "ok", category="Video", camel_case=False)
+        rev.review_status = "waiting"
+        self.ok.pair_review(rev)
+        self.win.model.add_items([rev])
+        self.dlg.queue.rebuild()
+        self.assertNotIn(rev, self.dlg.queue.rows)
+        self.assertIn(self.ok, self.dlg.queue.rows)
+        from gui.window.conversions import queue_state
+        self.assertNotEqual(queue_state([self.ok, rev])[0], "needed")  # its status doesn't count
+
     def test_every_column_resizable(self):
         from PySide6.QtWidgets import QHeaderView
         hh = self.dlg.table.horizontalHeader()

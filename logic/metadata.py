@@ -64,7 +64,7 @@ def get_oiio_info_for_input(path_to_file, oiiotool_exe, logger=None, timeout=6.0
     try:
         result = run_tool(args, timeout=timeout)
         import xml.etree.ElementTree as ET
-        root = ET.fromstring(result.stdout)
+        root = ET.fromstring(oiio_xml_text(result.stdout))
         
         output = {"attribs": {}}
         # The XML usually has ImageSpec as the root or under a top-level element
@@ -84,11 +84,40 @@ def get_oiio_info_for_input(path_to_file, oiiotool_exe, logger=None, timeout=6.0
                     output[name.lower()] = val
             else:
                 output[child.tag.lower()] = child.text
-            
+        use_display_window(output)
         return output
     except Exception as e:
         logger.error(f"Failed to get OIIO info for {path_to_file}: {e}")
         return {}
+
+def oiio_xml_text(stdout):
+    """The XML part of `oiiotool --info:format=xml -v` output. With -v oiiotool first
+    prints "Reading <file>", which is not XML; everything before the first
+    <ImageSpec> is dropped. Several subimages give several <ImageSpec> elements,
+    so they are wrapped in one root."""
+    text = stdout or ""
+    start = text.find("<ImageSpec")
+    if start < 0:
+        return text
+    return "<oiio>" + text[start:] + "</oiio>"
+
+
+def use_display_window(info):
+    """width/height = the display (full) window, like ffprobe and AYON expect. oiiotool's
+    width/height are the data window, which is larger with overscan; it is kept as
+    data_width/data_height (and data_x/data_y for its origin)."""
+    for key in ("width", "height", "x", "y"):
+        if key in info:
+            info["data_" + key] = info[key]
+    for key in ("width", "height"):
+        full = info.get("full_" + key)
+        try:
+            if full is not None and int(full) > 0:
+                info[key] = full
+        except (TypeError, ValueError):
+            pass
+    return info
+
 
 def is_oiio_supported(oiiotool_exe):
     return oiiotool_exe and os.path.exists(oiiotool_exe)

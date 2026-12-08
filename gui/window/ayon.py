@@ -99,6 +99,10 @@ class AyonMixin:
                 start_t = time.perf_counter()
                 print("[Timer] Starting to pull projects list from AYON...")
                 if self.do_connect:
+                    if callable(self.key):
+                        # environment > Windows Credential Manager > secrets.json
+                        # (logic/credentials.py); checking a stored token needs the network
+                        self.url, self.key = self.key()
                     print(f"[Timer] Connecting to AYON server at {self.url}...")
                     self.ayon.connect(self.url, self.key)
                 projects = self.ayon.get_projects()
@@ -107,11 +111,17 @@ class AyonMixin:
                 self.finished.emit(self.ayon.is_connected, projects)
 
         server_url = self.secrets.get("ayon_server_url", "").strip()
-        api_key = self.secrets.get("ayon_api_key", "").strip()
-        if not api_key: # Fallback
-            api_key = self.config.get("ayon_api_key", "").strip()
-        
-        self._conn_thread = ConnectionThread(self.ayon, server_url, api_key, reconnect)
+        secrets = dict(self.secrets)
+        if not (secrets.get("ayon_api_key") or "").strip():  # old configs kept the key there
+            secrets["ayon_api_key"] = self.config.get("ayon_api_key", "")
+
+        def credentials():
+            from logic import credentials as cred
+            c = cred.connection_credentials(secrets)
+            self._ayon_credentials_source = c["sources"].get(cred.AYON)
+            return c["ayon_url"], c["ayon_key"]
+
+        self._conn_thread = ConnectionThread(self.ayon, server_url, credentials, reconnect)
         self._conn_thread.finished.connect(self._on_ayon_refreshed)
         self._conn_thread.start()
 

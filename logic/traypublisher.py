@@ -1,5 +1,6 @@
 """Publishing the CSV with AYON Traypublisher (ayon_console addon traypublisher ingestcsv). No Qt."""
 import os
+from logic.settings import value
 
 
 def build_command(csv_path, project, config, install):
@@ -11,21 +12,35 @@ def build_command(csv_path, project, config, install):
         "addon", "traypublisher", "ingestcsv",
         "--filepath", csv_path,
         "--project", project,
-        "--folder-path", c.get("ayon_csv_ingest_folder", "/edit/csvingest"),
-        "--task", c.get("ayon_csv_ingest_task", "csvingest"),
-        "--preset", c.get("ayon_csv_preset", "Default"),
+        "--folder-path", value(c, "ayon_csv_ingest_folder"),
+        "--task", value(c, "ayon_csv_ingest_task"),
+        "--preset", value(c, "ayon_csv_preset"),
     ]
-    if c.get("ayon_ignore_validators", True):
+    if value(c, "ayon_ignore_validators"):
         cmd.append("--ignore-validators")
     return cmd
 
 
-def build_env(install, base=None):
-    """Environment for Traypublisher: the current one plus the Ftrack credentials."""
+def build_env(install, base=None, credentials=None):
+    """Environment for Traypublisher: the current one plus the Ftrack credentials -
+    from the environment, the Windows Credential Manager or secrets.json
+    (logic/credentials.py). credentials: a resolve() result (tests)."""
     env = dict(os.environ if base is None else base)
     i = install or {}
-    for key, var in (("ftrack_server", "FTRACK_SERVER"), ("ftrack_api_user", "FTRACK_API_USER"),
-                     ("ftrack_api_key", "FTRACK_API_KEY")):
-        if i.get(key):
-            env[var] = i[key]
+    if credentials is None:
+        try:
+            from logic import credentials as cred
+            credentials = cred.resolve(i)
+        except Exception:
+            credentials = None
+    if credentials and credentials.get("ftrack_url") and credentials.get("ftrack_key"):
+        values = {"FTRACK_SERVER": credentials["ftrack_url"], "FTRACK_API_USER": credentials["ftrack_user"],
+                  "FTRACK_API_KEY": credentials["ftrack_key"]}
+    else:
+        values = {var: i.get(key) for key, var in (("ftrack_server", "FTRACK_SERVER"),
+                                                     ("ftrack_api_user", "FTRACK_API_USER"),
+                                                     ("ftrack_api_key", "FTRACK_API_KEY"))}
+    for var, value in values.items():
+        if value:
+            env[var] = value
     return env

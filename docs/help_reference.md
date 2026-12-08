@@ -27,6 +27,7 @@ A collapsible sidebar designed to filter and isolate scanned directory files:
 * **Toggle Buttons**:
   * *Files*: Hide or show scene backdrops and notes.
   * *Flat*: Switches the model from folder tree hierarchy to flat listing.
+  * *Unfold* (toggle): keeps every folder of the tree unfolded - also folders of new files that appear later (rescan, thumbnails and reviews written by conversions). Off folds the tree. Only in the folder tree (Files on, Flat off). Remembered between sessions.
   * *Version Stack*: Collapses versioned files to show only the highest version.
   * *Sequences*: Identifies and collapses continuous image sequences into a single representative sequence asset with start/end frames noted.
   
@@ -57,7 +58,8 @@ A visual canvas displaying asset thumbnails, annotation backdrops, text notes an
 * **Frame Selection**: Sets the zoom and pan of the view so selected items are filling the view. Hotkey: F. Doubleclicking empty single thumbnail also works when Player is stopped.
 * **Cols Spinner**: Directly sets the number of columns to arrange thumbnails into. Only works when thumbnails are not user positioned.
 * **Text Toggle**: Toggles the display of label underneath thumbnail.
-* **Info Toggle**: Shows the Item Info text (the hover info) to the right of each item; the items move apart to make room. Its vertical placement (top / center / bottom of the image) is set in Preferences > GUI > Item Info Placement.
+* **Show Frames Toggle**: Draws the frame around every item (off: only around selected items). The inner frame shows the state: green = enabled (bright when assigned to AYON), red = disabled, **magenta = a review movie** (seen with Show Reviews on).
+* **Info Toggle**: Shows the Item Info text (the hover info) to the right of each item; the text column is half as wide as the item. Turning Info on or off never moves the items - where two items are too close, the text overlaps the neighbour; Arrange (Alt+A) makes room for it. Its vertical placement (top / center / bottom of the image) is set in Preferences > GUI > Item Info Placement. With Info on, dots left of each item (outside its frame, from the top) show the state of its thumbnail (**cyan**) and review (**magenta**): a ring = needed but not ready yet (being made or in the queue); a ring with a red disk = failed or not found; a ring with a disk of its own colour = ready. No review dot when the item gets no review (and on review movies themselves).
 * **Text Slider**: Scales the font size of labels.
 * **Thumb Size Slider**: Scales the thumbnail cards.
 * **Player Mode Toggle Button**: Cycles player states:
@@ -65,7 +67,7 @@ A visual canvas displaying asset thumbnails, annotation backdrops, text notes an
   * *Player: Selected*: Playback is restricted to the single active highlighted video card.
   * *Player: All*: Playing every visible video in the view.
 * **Filter Dropdown**: Can temporarily hide disabled items.
-* **Conversion Queue**: Shows spreadsheet with items that need Review. Its colour tells the state: **orange** converting (or paused), **pink** some conversion failed, **blue** items wait for conversion, **green** all done.
+* **Conversion Queue**: Shows spreadsheet with items that need Review. Review movies themselves (paired or their group's) are not listed - they are the reviews of their footage. Its colour tells the state: **orange** converting (or paused), **pink** some conversion failed, **blue** items wait for conversion, **green** all done.
 * **Maximize**: Hides other panels for more space. Hotkey: spacebar.
 
 ### ⚙️ Conversion Queue Dialog
@@ -84,7 +86,7 @@ Note that top menu convert options allow to force conversion even for items that
 * **Enable/Disable Selected**: Toggles items between active and "do not convert" (grayed out) states. Hotkey: Ctrl+D
 * **Rename...**: One item selected: opens the Rename window to edit the item's Label, Variant User, Version User and Comment (publish note). It shows the resulting Variant and Version (red when the version already exists in AYON); Previous / Next apply the changes and step through the enabled items. Several items selected: opens Sequence Rename. Hotkey: F2
 * **Label Tools** (submenu):
-  * *Sequence Rename...*: Opens the batch renaming window. This allows to quickly generate new labels, optionally with counter to make the labels unique.
+  * *Sequence Rename...*: Opens the batch renaming window, numbering the selected items in their on-canvas order (top to bottom, then left to right). Two sections, each with its own checkbox: **Sequence Label Rename** (on by default) generates new labels (Prefix, optional Counter, Suffix); **Sequence Variant Rename** (off by default) sets the items' Variant User the same way (defaults: Prefix `Main`, Counter Start 1, Counter Zeroes 2 -> Main01, Main02...). Paired reviews are not counted - they get their main item's label and variant.
   * *Reset Label*: Reverts custom label strings back to file name (excluding version and sequence number).
   * *Add Prefix / Add Suffix*: Prepends or appends character strings to selected item labels.
   * *Search and Replace*: Standard search-and-replace queries across selected item labels.
@@ -92,7 +94,7 @@ Note that top menu convert options allow to force conversion even for items that
 * **Frame All** (Hotkey: Z) / **Frame Selection** (Hotkey: F): Fit all items, or the selected ones, into the view.
 * **Arrange** (Hotkey: Alt+A): Reflows all selected thumbnails cleanly into rows and columns, with customisable gaps. Allows to sort the items by File name, Version, Label, File Size, Width, Height, Age and File extension.
 * **OS Open**: Opens the selected files in their default application. Hotkey: Ctrl+O
-* **Inspector...**: Opens the Inspector for the one selected item: every token ({label}, {variant}...), all metadata ({metadata.width}...) and the main item fields, with their values. Search filters by key or value (all words must match), Hide empty hides keys without a value, Ctrl+C / Copy Selected copies key=value lines, Refresh reads the values again. Only with exactly one item selected; also in the spreadsheet context menu. Hotkey: Ctrl+I
+* **Inspector...**: Opens the Inspector for the one selected item: every token ({label}, {variant}...), all metadata ({metadata.width}...) and the main item fields, with their values. Search filters by key or value (all words must match), Hide empty hides keys without a value, Ctrl+C / Copy Selected copies key=value lines, Refresh reads the values again. Only with exactly one item selected - a main item selected together with its paired reviews (Show Reviews) counts as one and shows the main item; also in the spreadsheet context menu. Hotkey: Ctrl+I
 * **Open Review Video in System Player**: Launches the transcoded review in the default OS player.
 
 #### 🎨 Thumbnail Item Indicators
@@ -112,6 +114,7 @@ A structured spreadsheet layout detailing metadata, conversion tasks, and valida
 * **Check Duplicities**: Scans spreadsheet records to highlight name collisions.
 * **Enable/Disable Selected**: Toggles items between active and ignored (disabled) states.
 * **CSV Button**: Switches the view to CSV preview mode. (controlled by preferences)
+* **Show Grouped**: Sorts the rows by group and colours each group. While it is on, the *Group By* column becomes **Group Name**: the name of the group definition (Preferences > Grouping) the item's group matched, `-` when none matched. Hover the cell to see both the Group Name and the Group By key.
 * **Add Comment**: Mass-appends custom comments or pipeline notes to all selected items. For CSV mode.
 * **Row Height Slider**: Scales row spacing using a quadratic slider to size image thumbnails.
 
@@ -190,6 +193,7 @@ F1 shows them in the app too; context menus list the hotkey next to each item th
 | F2 | anywhere | Rename: one item -> Rename window (label, variant, version, comment); several -> Sequence Rename |
 | Ctrl+I | anywhere | Inspector for the one selected item |
 | Ctrl+G | anywhere | AYON panel: Get Repre of the lowest selected level - representation, else product, else task, else folder(s) |
+| Alt+click / Alt+drag | canvas | Select / move one item of a pair (main or review) alone - the pair is unlocked for that click; a plain click links it again. Alt+rubber band selects only what is inside |
 | Ctrl+O | canvas, file panel | Open the selected files in their default application |
 | Space | canvas, spreadsheet | Maximize the panel under the mouse |
 | Z / F | canvas | Frame all / frame the selection |
@@ -218,10 +222,10 @@ At the top: **Show** Basic / Advanced / All (Basic = what artists usually set), 
 * **Version Collision Settings**:
   * *fail on existing*: Aborts publishes if the version exists. Marks versions orange in Spreadsheet.
   * *set to lowest available*: Finds the first unused version slot, and edits the version to it
-* **Create Ingest Report Checkbox**: Enables automated compilation of A4 Landscape PDF reports when validation finishes.
+* **Create Ingest Report Checkbox**: Enables automated compilation of A4 Landscape PDF reports when validation finishes. After a publish the app offers to open the report: **Open Report** in the Ingest Check summary, or a short question when the Ingest Check did not run.
 * **Timezone Offset A input**: Defines the local UTC offset to be part of the Ingest Report
 * **Timezone Offset B input**: Defines the client UTC offset to be part of the Ingest Report
-* **Sounds**: Play a system sound with confirmations (settings saved, export, ingest finished). Off by default.
+* **Sounds**: Play a system sound with confirmations (settings saved, export, ingest finished). Off by default. While off, Windows also does not beep when you click outside an open dialog.
 
 ### 🤖 AYON Tab
 * **AYON Server URL**: Target AYON database URL endpoint.
@@ -232,6 +236,8 @@ At the top: **Show** Basic / Advanced / All (Basic = what artists usually set), 
 * **CSV Ingest Folder & Task**: Folder and task for Traypublisher CSV. Make sure it exists in the project.
 * **CSV Preset**: AYON now allows multiple CSV configurations, make sure preset exists in project settings.
 * **Ignore Validators** This option allows to ignore Traypublisher validators like frame range.
+* **Do not publish rows with error** (on by default): items whose preset checks failed with Error (red rows) are left out of the publish and the exported CSV. Off: they are published anyway; the log still lists the errors.
+* **Do not publish rows with warning** (off by default): leave out the items with failed Warning checks (orange rows) too.
 * **Ingest Check** Enables checking if published versions actually exist in AYON
 * **Ingested Version Status**: Set the default status for published versions (e.g. `Pending Review`).
 * **Set Product Status after Ingest Check**: set product status, same as version status
@@ -239,7 +245,7 @@ At the top: **Show** Basic / Advanced / All (Basic = what artists usually set), 
 * **Set Neighbour Task Status after Ingest Check**: Finds the Neighbour task in the same folder, and sets it's status
 
 ### 🧩 Auto-Assign Tab
-* **Set up from an example name...**: pick a typical file name, tick which parts are the AYON folder, task, version, sequence, episode or variant, check the preview on the scanned files and Apply - the regexes below are filled in for you.
+* **Set up from an example name...**: pick a typical file (the list shows the scanned files relative to the scanned folder), tick which parts are the AYON folder, task, version, sequence, episode or variant, check the preview on the scanned files and Apply - the Parse, Regex and Repl fields below are filled in for you. The regexes are simple ones written with the separators of the example, the way you would type them - e.g. the task of `sq010_sh020_comp_v003.1001.exr` is `^[^_]*_[^_]*_([^_]*)_.*$` - so files must use the same separators as the example. The parts table scrolls sideways and has, after the parts of the file name, the folders of its path: **Folder +1 / +2 / +3** (first, second, third folder below the scanned folder) and **Folder -1 / -2 / -3** (the file's own folder and the ones above it), each with its name; a folder the example doesn't have is greyed out. A role uses parts of the file name next to each other, or one whole folder. Under the parts, **Show: Results / Rules** switches the table between what each scanned file would get (default) and the rules themselves - Parse, Regex, Repl and Capitalization of every role.
 * **Repl** (after each regex): `\1`, `{1}`, `{name}` and filters - `{1|upper}`, `{2|add:1000}`, `{1|pad:3}`, `{1|replace:a:b}`, `{1|slice:0:3}`, `{1|default:x}` (also lower, title, capitalize, strip, int). Python (`lambda m: ...`) only runs where install.json has `"allow_python_repl": true`.
 * **Version / Folder / Task / Sequence / Episode Regex**: Regular expressions for parsing the file name.
 * **Fixed Task Name**: Forces a custom task name.
@@ -287,10 +293,26 @@ Stills, Sequences, Videos and Other are defined by the list of allowed file exte
 
 #### 🏷️ Category Presets
 **Super-preset** (at the bottom of a preset): make the review with a vfx-transcode super-preset - colour, burn-ins, slate and encode saved together in the vfx-transcode tuner. Picking one writes the Review Cmd. **Open Tuner...** starts the tuner to make or change super-presets, with the selected item loaded as its input (the selected item that uses this preset, else the first selected one); on the canvas, right-click an item > **Open in vfx-transcode Tuner** opens it on that footage.
-**Use Super-preset** (next to Convert Thumbnail / Override Command): the thumbnail is made by vfx-transcode with the same super-preset as the review (`-ot` - the thumbnail only), so one super-preset sets the look of both. The file is written to the thumbnail path from Preferences (`{prefs_thumb_path}`), in its format (jpg or png; another thumbnail format falls back to the normal thumbnail command). Works only when the Review Cmd runs a super-preset (the box is greyed out otherwise); while it is on, Override Command and Thumb Cmd are not used. Thumbnails are still made first and the reviews after them, so the pictures show up early.
+**Use Super-preset** (next to Convert Thumbnail / Override Command): the thumbnail is made by vfx-transcode with the same super-preset as the review (`-ot` - the thumbnail only), so one super-preset sets the look of both. The file is written to the thumbnail path from Preferences (`{prefs_thumb_path}`), in its format (jpg or png; another thumbnail format falls back to the normal thumbnail command). Works only when the Review Cmd runs a super-preset (the box is greyed out otherwise); while it is on, Override Command and Thumb Cmd are not used. A super-preset with a Thumbnail area would also make a thumbnail during the review run, next to the review movie; with Use Super-preset on, that one is sent to the thumbnail path from Preferences as well (never over a paired thumbnail file). Thumbnails are still made first and the reviews after them, so the pictures show up early.
 **Where reviews are written**: a review conversion (local or Deadline, with or without a super-preset) always writes to the preset's Review Loc / Rev. Path / Rev. Suffix / Rev. Format - `{prefs_review_path}` in the Review Cmd means that target. An existing review movie paired with the item (by name or its group's movie) is never overwritten; publishing and the CSV keep using it.
 Stills, Sequences, Videos and Other categories can have one or more presets. Each preset has a filter (matching extension or part of the file name).
 When file is assigned Category and Category Preset, it sets up many values useful for the publishing or conversions.
+
+#### ✅ Checks (in every category preset)
+A preset can have any number of checks (**Add Check** at the bottom of the preset, **Remove** on each check). Each check has:
+* **Enabled** - an off check does nothing.
+* **If** - when to run it, e.g. `{extension}` equals `mov`. Empty: every item of the preset.
+* **Check** - what must be true, e.g. `{metadata.codec_name}` equals `prores`, or `{metadata.width}x{metadata.height}` equals `1920x1080`.
+* **Error / Warning / Required for preset / Remove from preset**:
+  * *Error*: when the Check is not met the item is flagged red (spreadsheet rows, tooltip, `{error}` token) and it is **not exported or published** (Preferences > AYON > Do not publish rows with error); the log lists why.
+  * *Warning*: when the Check is not met the item is flagged orange (`{warning}` token); it is still exported unless Preferences > AYON > Do not publish rows with warning is on.
+  * *Required for preset*: the item gets this preset only when the Check is met - otherwise the next preset of the category is tried. Use it to give e.g. ProRes movies and H.264 movies different presets.
+  * *Remove from preset*: the item does not get this preset when the Check is met (e.g. the label contains `_proxy`).
+* In the **File panel**, a file with failed checks has a thin red (Error) or orange (Warning) frame around its name while it is not selected; hovering the name (selected or not) shows the messages.
+* **Message** (Error / Warning) - text with `{tokens}`, e.g. `{label}: codec {metadata.codec_name}, expected ProRes`. Empty: the check is described.
+
+Conditions are *left - operator - right*; left and right are text with `{tokens}` (a token without a value is empty). Operators: equals, not equals, in, not in (the right side is a comma separated list, e.g. `mov, mp4`; a left side with commas must have every value in / none in the list), contains, not contains, starts with, ends with, matches (regular expression), < <= > >= (numbers; not a number = not met), is empty, is not empty. Text compares ignore case. No Python is run.
+Checks on metadata (codec, resolution, frame rate) are run again when the metadata has been read - presets with Required / Remove checks are matched again then too, and the log says how many items got another preset. The command line (`python -m core scan`) runs the same checks and prints the messages.
 
 ### 🧷 Grouping Tab - which movies are reviews
 * **Review File Extensions** (default `.mp4`, several allowed, e.g. `.mp4 .mov`): movie extensions that count as reviews.
@@ -298,19 +320,29 @@ When file is assigned Category and Category Preset, it sets up many values usefu
   * it is paired by name with footage (e.g. `sh010_plate.mov` next to `sh010_plate.####.exr`), or
   * its group (Group by) also contains footage - an image sequence or a still - and its extension is in Review File Extensions (a group definition's *Review Repre* replaces the list for that group).
 * A movie on its own, or a group of only movies (e.g. a ProRes plate delivered as `.mov`), is normal footage: always visible, not affected by the Show Reviews toggles.
-* Reviews are hidden while Show Reviews is off. If a scan finds only reviews, Show Reviews is turned on in all panels.
+* Reviews are hidden while Show Reviews is off; turning it on only shows them (the selection stays as it is). If a scan finds only reviews, Show Reviews is turned on in all panels.
 * When nothing but the version is parsed for an item (no folder, task or variant), it is a group of its own - unrelated files are never grouped together (the Group By column shows `-`).
+* **Do not publish group if** (in every group definition, all three on by default): **Always repres with error** (Always Repres and Always/Convert Repres), **Optional repres with error**, **Review repres with error** (Review Repre and the group's review movies). When an item of those representations has failed Error checks (preset checks, red rows), no item of the group is published or exported; the group's rows turn dark red, the log says which repre held it back and so does the Group By / Group Name tooltip.
 
 ### 🔗 Pairing (File panel)
 * Select one file: the files that belong to it are marked in the list and named under it. ● = paired (by name, or the review movie of its group) - can be unpaired; ○ = made by the app for this item (thumbnail / review at the paths from Preferences) - nothing to unpair.
 * Right-click > **Unpair Thumbnail**: the item stops using a thumbnail file found next to it and gets its own. A thumbnail at the app's own thumbnail path is not a pairing (use Regenerate Thumbnail instead).
 * Right-click > **Unpair Review**: works for movies paired by name and for the review movie of the item's group. The movie becomes normal footage (visible with Show Reviews off) unless it still reviews other footage. Several selected files: all their reviews.
 * Unpairs are remembered - a rescan does not pair them again. **Pair** (same menu) pairs a remembered movie again.
+* Where they are kept: every remembered decision (Unpair, Pair, Set as Review / Thumbnail) is stored per folder in `pairing.json` next to `config.json`. A scan uses the decisions of the scanned folder only; the command line (`python -m core scan`) reads the same file, so it pairs files like the app. A saved project file keeps its folder's decisions and puts them back when opened.
+* **Reset Pairing** (same menu): forget every remembered decision (Unpair, Pair, Set as Review / Thumbnail) for the selected files - the number shows how many; **Reset Pairing in Folder** forgets them for every file of the source folder. The folder is rescanned and paired by name and the preset locations again.
 * **Set as Review / Set as Thumbnail** (pair by hand): click the main file, then Ctrl+click the second file - exactly two files - and right-click. A movie with a Review File Extension (Preferences > Grouping) can be set as the review, an image (.jpg, .jpeg, .png or the thumbnail format) as the thumbnail. Remembered - a rescan keeps it; an image used as a thumbnail is no longer an item of its own.
 
 ### 🏷️ Secrets Tab
+**Accounts (Windows Credential Manager)** - the recommended way:
+* **AYON > Sign in...**: your AYON user name and password. Only the session token is kept (in the Windows Credential Manager, for your Windows user), never the password; when the session expires, the app falls back as below and *Sign in...* asks for the password again. **Sign out** ends the session.
+* **ftrack > Sign in...**: *Sign in with web browser* (ftrack sends your personal API key back to the app) or type the user name and API key. **Sign out** forgets the key.
+* The server URLs come from the AYON Server URL (General tab) and Ftrack Server fields.
+* Where the credentials come from, first found wins: the environment the app was started with (e.g. by the AYON launcher: AYON_SERVER_URL / AYON_API_KEY, FTRACK_SERVER / FTRACK_API_USER / FTRACK_API_KEY) > the Windows Credential Manager > the fallback fields below. The status line next to each account says which one is used.
+
+**Fallback** (stored in `secrets.json`), used when not signed in above:
 AYON API Key: for AYON authentication.
-FTRACK Server, API Key and User: for FTRACK authentication. Sets the environment variables for AYON Traypublisher CSV publish.
+FTRACK Server, API Key and User: for FTRACK authentication. The ftrack credentials in use are passed to AYON Traypublisher (CSV publish) as environment variables.
 
 Where they are stored: the two API keys (AYON, FTRACK) only in `secrets.json` next to the app; every other per-machine value (tool paths, server URLs, FTRACK user, Deadline...) in `install.json`. Keys are never written to `install.json`, `config.json`, presets or project files; an API key found in `install.json` is moved to `secrets.json` at start-up. Both files are git-ignored - don't commit or share them.
 

@@ -1051,11 +1051,12 @@ class SelectionMixin:
         if getattr(self.spreadsheet, "btn_csv", None) is not None and self.spreadsheet.btn_csv.isChecked():
             self.log_message("Inspector: not available in the CSV view.", "warning")
             return
-        items = self._selected_items()
-        if len(items) != 1:
+        from logic.items import single_main
+        one = single_main(self._selected_items())  # a main item with its reviews counts as one
+        if one is None:
             self.log_message("Inspector: select exactly one item (Ctrl+I).", "warning")
             return
-        self.open_inspector(items[0])
+        self.open_inspector(one)
 
     def open_inspector(self, item):
         """Context menu > Inspector...: one window, reused; shows the given item."""
@@ -1144,6 +1145,19 @@ class SelectionMixin:
         action_str = "Enabled (Selected for ingest)" if sample_item.is_tagged else "Disabled (Excluded from ingest)"
         level = "success" if sample_item.is_tagged else "info"
         self.log_message(f"{action_str}: {count} items.", level)
+
+    def _on_reset_pairing_requested(self, paths):
+        """File panel > Reset Pairing: forget the remembered pairing decisions of these files
+        ([] = the whole source folder), then rescan so the normal pairing applies again."""
+        from logic.pairing import forget_pairing
+        folder = getattr(self.model, "source_folder", "") or ""
+        n = forget_pairing(self.config, paths, "" if paths else folder)
+        if not n:
+            return
+        self.save_config()
+        self.log_message(f"Reset Pairing: forgot {n} remembered pairing decision(s); rescanning.", "info")
+        if hasattr(self, "rescan_current"):
+            self.rescan_current()
 
     def _on_unpair_requested(self, pairs):
         """Unpair (main, review) pairs from a context menu. The review shows its own
@@ -1294,19 +1308,10 @@ class SelectionMixin:
             self.spreadsheet.update_filtering()
 
     def _on_show_reviews_toggled(self, checked):
-        was_off = not getattr(self, "show_reviews", True)
+        """Spreadsheet Show Reviews: only shows / hides the review rows; the selection
+        stays as it is."""
         self.config["show_reviews"] = checked
         self.show_reviews = checked
-
-        is_csv = getattr(self.spreadsheet, "_is_csv_mode", False) if hasattr(self, "spreadsheet") else False
-        items_source = self.csv_preview_model.tagged_items if (is_csv and hasattr(self, "csv_preview_model")) else (self.model.items if hasattr(self, "model") else [])
-        # which items are reviews is decided by grouping (logic/grouping_engine.py flag_reviews)
-        review_items = [it for it in items_source if getattr(it, "is_review", False)]
-
         # Only the spreadsheet: the canvas and the file panel have their own toggles
         if hasattr(self, "spreadsheet"):
             self.spreadsheet.update_filtering()
-
-        if checked and was_off:
-            # Deselect all first, then select all review items across desktop, spreadsheet, and filter panel
-            self.select_items(review_items)

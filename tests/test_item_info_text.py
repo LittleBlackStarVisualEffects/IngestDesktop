@@ -38,30 +38,29 @@ class TestItemInfoText(unittest.TestCase):
         self.assertEqual(self.ta.btn_show_info.text(), "Info")
         self.assertFalse(self.ta.btn_show_info.isChecked())
 
-    def test_info_widens_items_and_shifts_columns(self):
-        w0 = self.thumbs[0].boundingRect().width()
+    def test_info_widens_items_and_never_moves_them(self):
+        w0 = self.thumbs[0].boundingRect().right()
         img0 = self.thumbs[0].get_image_rect()
+        xs0 = [t.pos().x() for t in self.thumbs]
         self.ta.btn_show_info.click()
         self.assertTrue(self.ta.scene.show_info)
-        iw = info_width(150)
-        self.assertAlmostEqual(self.thumbs[0].boundingRect().width(), w0 + iw)
+        iw = self.thumbs[0].info_needed_width()
+        self.assertAlmostEqual(iw, 150 * 0.5 + 8)  # half the item width + the gap
+        self.assertAlmostEqual(self.thumbs[0].boundingRect().right(), w0 + iw)
+        self.assertLess(self.thumbs[0].boundingRect().left(), 0)  # room for the state dots
         self.assertEqual(self.thumbs[0].get_image_rect(), img0)  # the image itself stays put
-        xs = [t.pos().x() for t in self.thumbs]
-        self.assertEqual(xs, [0, 200 + iw, 400 + 2 * iw, 0])  # same column -> same shift
-        # no overlap in a row
-        r0, r1 = self.thumbs[0].sceneBoundingRect(), self.thumbs[1].sceneBoundingRect()
-        self.assertLessEqual(r0.right(), r1.left() + 0.01)
-        self.ta.btn_show_info.click()  # off: back where they were
-        self.assertEqual([t.pos().x() for t in self.thumbs], [0, 200, 400, 0])
+        self.assertEqual([t.pos().x() for t in self.thumbs], xs0)  # on: nothing moves
+        self.ta.btn_show_info.click()
+        self.assertEqual([t.pos().x() for t in self.thumbs], xs0)  # off: nothing moves
 
     def test_restore_does_not_shift(self):
-        self.ta.set_show_info(True, shift=False)
+        self.ta.set_show_info(True)
         self.assertTrue(self.ta.btn_show_info.isChecked())
         self.assertEqual([t.pos().x() for t in self.thumbs], [0, 200, 400, 0])
 
     def test_align_and_paint(self):
         from PySide6.QtGui import QImage, QPainter
-        self.ta.set_show_info(True, shift=False)
+        self.ta.set_show_info(True)
         for align in ("Top", "Center", "Bottom", "nonsense"):
             self.ta.set_info_align(align)
             self.assertIn(self.ta.scene.info_align, ("Top", "Center", "Bottom"))

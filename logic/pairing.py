@@ -76,6 +76,39 @@ def key_matches(key, footage_path, review_path):
     return r_key == _norm_path(review_path) and footage_id(f_key) == footage_id(footage_path)
 
 
+REMEMBERED_PAIRING_KEYS = ("unpaired_reviews", "unpaired_thumbnails", "manual_pairs", "manual_thumbnails")
+
+
+def _entry_touches(entry, ids, folder):
+    if not isinstance(entry, str) or "|" not in entry:
+        return False
+    sides = entry.split("|", 1)
+    if folder and any(s == folder or s.startswith(folder + "/") for s in sides):
+        return True
+    return any(footage_id(s) in ids for s in sides)
+
+
+def forget_pairing(config, paths=(), folder=""):
+    """Drop the remembered pairing decisions (Unpair Review / Unpair Thumbnail, Pair, Set as
+    Review / Thumbnail) that involve any of `paths` (every frame of a sequence counts) or
+    anything under `folder`. Returns how many were dropped; config is changed in place."""
+    ids = {footage_id(p) for p in paths or () if p}
+    fol = _norm_path(folder).rstrip("/") if folder else ""
+    n = 0
+    for key in REMEMBERED_PAIRING_KEYS:
+        old = list(config.get(key, []) or [])
+        new = [e for e in old if not _entry_touches(e, ids, fol)]
+        n += len(old) - len(new)
+        config[key] = new
+    return n
+
+
+def remembered_pairing(config, paths=(), folder=""):
+    """How many remembered pairing decisions involve these paths / this folder."""
+    probe = {k: list(config.get(k, []) or []) for k in REMEMBERED_PAIRING_KEYS}
+    return forget_pairing(probe, paths, folder)
+
+
 def unpaired_set(entries):
     return {e for e in (entries or []) if isinstance(e, str) and "|" in e}
 

@@ -50,6 +50,7 @@ tttest*.yaml
 _claude/
 
 /session.json
+/pairing.json
 
 # Local setup and test footage (not part of the repo)
 /_SETUP/

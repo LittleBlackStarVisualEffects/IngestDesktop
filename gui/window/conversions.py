@@ -3,6 +3,7 @@
 Mixin of MainWindow (gui/main_window.py): methods use the window's
 attributes (self.model, self.config, self.thumb_area, ...).
 """
+from logic.settings import timeout_seconds as prefs_timeout
 import os
 import re
 import json
@@ -53,7 +54,7 @@ def queue_state(items, running=False, paused=False):
     done, or "" when there is nothing to convert."""
     if running:
         return "processing", "Conversion Queue: paused" if paused else "Conversion Queue: processing"
-    items = list(items or [])
+    items = [it for it in (items or []) if not getattr(it, "is_review", False)]  # as the Queue rows
     failed = sum(1 for it in items if it.review_status == "failed"
                  or (getattr(it, "thumbnail_log", None) or {}).get("ok") is False)
     waiting = sum(1 for it in items if it.review_status == "waiting")
@@ -101,7 +102,7 @@ class ConversionMixin:
             if not self._conv_worker.wait(2000):
                 self.log_message("Previous conversion worker did not stop in time, starting new one anyway.", "warning")
             
-        self._conv_worker = ThumbnailConversionWorker(items, self.model, self.config, force=force, timeout=self.config.get("timeout_seconds", 6))
+        self._conv_worker = ThumbnailConversionWorker(items, self.model, self.config, force=force, timeout=prefs_timeout(self.config))
         self._conv_worker.item_updated.connect(self._on_conversion_item_updated)
         self._conv_worker.log.connect(lambda msg: self.log_message(msg))
         self._conv_worker.status_text.connect(lambda txt: self.statusBar().showMessage(txt))
@@ -181,6 +182,23 @@ class ConversionMixin:
             self._queue_dialog.set_queue_status("Done")
         self._refresh_tables()
         self.trigger_ayon_thumbnail_downloads()
+        self._rescan_after_conversions()
+
+    def _rescan_after_conversions(self):
+        """When the queue made new reviews, rescan the source folder (as Rescan does): the
+        new review movies are found, paired with their footage and shown (Show Reviews).
+        Only after a run that converted something, so a rescan never starts a loop."""
+        worker = self._review_worker
+        if worker is None or getattr(worker, "_is_canceled", False):
+            return
+        made = [it for it in (getattr(worker, "items", None) or []) if it.review_status == "done"]
+        if not made or not self.config.get("rescan_after_conversions", True):
+            return
+        if hasattr(self, "scanner") and self.scanner.isRunning():
+            return
+        self.log_message(f"{len(made)} review(s) made - rescanning to pick them up.", "info")
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self.rescan_current)
 
     def show_queue_dialog(self):
         if not self._queue_dialog:
@@ -335,7 +353,8 @@ class ConversionMixin:
                 
             # Expand tokens, then backslashes in the paths only (logic/deadline.py)
             from logic.item_context import review_cmd_template
-            cmd = dl.windows_paths(self.model.expand_tokens(review_cmd_template(cmd_template), item))
+            cmd = dl.windows_paths(self.model.expand_tokens(review_cmd_template(
+                cmd_template, p_data, self.config.get("thumb_format", ".jpg")), item))
             target_path = dl.windows_paths(self.model.expand_tokens("{review_target_path}", item))
 
             if not cmd or not target_path:

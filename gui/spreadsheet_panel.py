@@ -579,10 +579,11 @@ class SpreadsheetPanel(QWidget):
         action_inspector = QAction(hk.label("Inspector...", hk.INSPECTOR), self)
         rows = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
         one = None
-        if len(rows) == 1 and not self.btn_csv.isChecked():
+        if rows and not self.btn_csv.isChecked():
+            from logic.items import single_main
             items = getattr(self.table.model(), "items", None) or []
-            r = rows[0].row()
-            one = items[r] if 0 <= r < len(items) else None
+            sel = [items[r.row()] for r in rows if 0 <= r.row() < len(items)]
+            one = single_main(sel)  # a main item with its reviews: the main
         action_inspector.setEnabled(one is not None)
         if one is not None:
             action_inspector.triggered.connect(lambda checked=False, it=one: self.label_action_requested.emit("inspector", it))

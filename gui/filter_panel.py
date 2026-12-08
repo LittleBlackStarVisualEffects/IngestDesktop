@@ -65,6 +65,26 @@ def get_review_icon(review_status, ingest_status="unknown"):
     get_review_icon._cache[cache_key] = icon
     return icon
 
+CHECK_ROLE = Qt.UserRole + 50  # "error" / "warning" / None: failed preset checks of the file
+CHECK_COLORS = {"error": "#ff3b30", "warning": "#ff9800"}
+
+
+class CheckFrameDelegate(QStyledItemDelegate):
+    """A thin red / orange frame around the name of a file whose checks failed (Error /
+    Warning) - only while the row is not selected (the selection colour shows then)."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        state = index.data(CHECK_ROLE) if index.column() == 0 else None
+        if not state or (option.state & QStyle.State_Selected):
+            return
+        painter.save()
+        painter.setPen(QPen(QColor(CHECK_COLORS[state]), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(option.rect.adjusted(0, 0, -1, -1))
+        painter.restore()
+
+
 class TagColorProxyModel(QSortFilterProxyModel):
     def __init__(self, main_model, parent=None):
         super().__init__(parent)
@@ -331,7 +351,29 @@ class TagColorProxyModel(QSortFilterProxyModel):
                     f = QFont()
                     f.setBold(True)
                     return f
+        if role in (Qt.ToolTipRole, CHECK_ROLE) and index.column() == 0:
+            state, tip = self._check_state(index)
+            if role == CHECK_ROLE:
+                return state
+            if tip:
+                return tip
         return self._base_data(index, role)
+
+    def _check_state(self, index):
+        """("error" / "warning" / None, tooltip) of the file's item - failed preset checks
+        (logic/checks.py)."""
+        abs_path, is_dir, is_scene = self._get_item_info(self.mapToSource(index))
+        if not abs_path or is_dir or is_scene:
+            return None, ""
+        item = self._path_to_item.get(abs_path)
+        if item is None:
+            return None, ""
+        from logic.image_model import check_messages
+        if getattr(item, "check_errors", None):
+            return "error", check_messages(item)
+        if getattr(item, "check_warnings", None):
+            return "warning", check_messages(item)
+        return None, ""
 
     def _base_data(self, index, role=Qt.DisplayRole):
         if role == Qt.DisplayRole:
@@ -447,6 +489,7 @@ class FilterPanel(QWidget):
     move_front_back_requested = Signal(str, list) # direction ("front"/"back"), list of paths
     change_version_requested = Signal(object, int) # item, new_version
     unpair_requested = Signal(object)  # list of (main item, review item)
+    reset_pairing_requested = Signal(list)  # file paths ([] = every file of the source folder)
     pair_requested = Signal(object)  # list of (main item, review item) to pair again
     unpair_thumbnail_requested = Signal(object)  # list of items whose paired thumbnail is dropped
     categories_changed = Signal(list)  # category kinds switched off
@@ -539,6 +582,7 @@ class FilterPanel(QWidget):
         
         self.tree = QTreeView()
         self.tree.setModel(self.proxy)
+        self.tree.setItemDelegate(CheckFrameDelegate(self.tree))  # failed checks: red / orange frame
         self._reconnect_selection_signal()
         self.tree.setHeaderHidden(True)
         for i in range(1, self.fs_model.columnCount()):
@@ -595,8 +639,16 @@ class FilterPanel(QWidget):
         self.btn_flat.setChecked(False)
         self.btn_flat.toggled.connect(self._on_toggles_changed)
         
+        # Toggle: while on, the tree stays unfolded - new files (rescan, conversions)
+        # unfold their folders too. Off folds the tree back.
         self.btn_unfold = QPushButton("Unfold")
-        self.btn_unfold.clicked.connect(self._on_unfold_clicked)
+        self.btn_unfold.setCheckable(True)
+        self.btn_unfold.setChecked(False)
+        self.btn_unfold.toggled.connect(self._on_unfold_toggled)
+        self._unfold_timer = QTimer(self)
+        self._unfold_timer.setSingleShot(True)
+        self._unfold_timer.setInterval(150)
+        self._unfold_timer.timeout.connect(self._auto_unfold)
         
         self.btn_v_stack = QPushButton("Version Stack")
         self.btn_v_stack.setCheckable(True)
@@ -638,7 +690,34 @@ class FilterPanel(QWidget):
             lambda *a: self.tree.viewport().update() if self.chk_display_thumbs.isChecked() else None)
         self._on_display_thumbs_toggled(self.chk_display_thumbs.isChecked())
 
+        # new rows (rescan, files written by conversions) unfold while Unfold is on
+        for m in (self.main_model, self.proxy):
+            m.rowsInserted.connect(self._schedule_unfold)
+            m.modelReset.connect(self._schedule_unfold)
+            m.layoutChanged.connect(self._schedule_unfold)
+        self.proxy.sourceModelChanged.connect(self._schedule_unfold)
+
         self._update_unfold_state()
+
+    def unfold_on(self):
+        return self.btn_unfold.isChecked() and self.btn_unfold.isEnabled()
+
+    def _on_unfold_toggled(self, checked):
+        if checked:
+            self._on_unfold_clicked()
+        else:
+            self._is_unfolding = False
+            self._unfold_timer.stop()
+            self.tree.collapseAll()
+
+    def _schedule_unfold(self, *args):
+        """Debounced: many rows arriving at once give one unfold."""
+        if self.unfold_on():
+            self._unfold_timer.start()
+
+    def _auto_unfold(self):
+        if self.unfold_on():
+            self._on_unfold_clicked()
 
     def _on_unfold_clicked(self):
         """Unwrap every folder shown in the file panel tree."""
@@ -665,7 +744,7 @@ class FilterPanel(QWidget):
         QTimer.singleShot(600, self._finish_unfold)
 
     def _on_directory_loaded(self, path):
-        if getattr(self, "_is_unfolding", False):
+        if getattr(self, "_is_unfolding", False) or self.unfold_on():
             self.tree.expandAll()
             if hasattr(self, "fs_model"):
                 source_idx = self.fs_model.index(path)
@@ -687,7 +766,12 @@ class FilterPanel(QWidget):
     def _update_unfold_state(self):
         """Unfold is only active if 'Files' toggle is on and 'Flat' toggle is off."""
         enabled = self.btn_files_only.isChecked() and not self.btn_flat.isChecked()
+        was = self.btn_unfold.isEnabled()
         self.btn_unfold.setEnabled(enabled)
+        if enabled and not was:
+            self._schedule_unfold()   # back to the file tree: unfold it again
+        elif not enabled:
+            self._unfold_timer.stop()
 
     def refresh_views_if_active(self):
         """Rebuild/refresh the active flat or hierarchical scene view models."""
@@ -1333,6 +1417,30 @@ class FilterPanel(QWidget):
         can_thumb = ext in thumb_exts
         return main, second, other, can_review, can_thumb
 
+    def _add_reset_pairing_actions(self, menu):
+        """Reset Pairing: forget the remembered pairing decisions of the selected files (or
+        of the whole source folder) - pairing by name / preset locations applies again."""
+        from PySide6.QtGui import QAction
+        from logic.pairing import remembered_pairing
+        getter = getattr(self, "get_config", None)
+        cfg = (getter() if callable(getter) else None) or {}
+        paths = self._selected_paths()
+        folder = getattr(self.main_model, "source_folder", "") or ""
+        n_sel = remembered_pairing(cfg, paths) if paths else 0
+        n_all = remembered_pairing(cfg, folder=folder) if folder else 0
+        menu.addSeparator()
+        act = QAction("Reset Pairing" + (f" ({n_sel})" if n_sel else ""), self)
+        act.setEnabled(bool(n_sel))
+        act.setToolTip("Forget what was unpaired, paired or set by hand for the selected files; "
+                       "they are paired again as a scan finds them.")
+        act.triggered.connect(lambda: self.reset_pairing_requested.emit(list(paths)))
+        menu.addAction(act)
+        act_all = QAction("Reset Pairing in Folder" + (f" ({n_all})" if n_all else ""), self)
+        act_all.setEnabled(bool(n_all))
+        act_all.setToolTip("Forget every pairing decision made by hand for files of this source folder.")
+        act_all.triggered.connect(lambda: self.reset_pairing_requested.emit([]))
+        menu.addAction(act_all)
+
     def _add_manual_pair_actions(self, menu):
         from PySide6.QtGui import QAction
         choice = self.manual_pair_choice()
@@ -1430,6 +1538,7 @@ class FilterPanel(QWidget):
         act_unpair_rev.triggered.connect(lambda: self.unpair_requested.emit(review_pairs))
         menu.addAction(act_unpair_rev)
         self._add_manual_pair_actions(menu)
+        self._add_reset_pairing_actions(menu)
         add_pair_actions(menu, sel_items, getattr(self.main_model, "items", []),
                          unpaired_keys_of(self.main_model), self.pair_requested.emit, self)
         menu.addSeparator()

@@ -7,6 +7,7 @@ it directly, so a CSV written without the GUI has the same values as the
 spreadsheet.
 """
 import os
+from logic.settings import value
 
 from logic import tokens
 from logic import paths as item_paths
@@ -31,10 +32,20 @@ def item_info_key(item):
 
 
 
-def review_cmd_template(cmd_template):
+def review_cmd_template(cmd_template, preset_data=None, thumb_format=".jpg"):
     """A review command writes to the preset's review location: its {prefs_review_path}
-    becomes {review_target_path} (an existing paired review is never overwritten)."""
-    return (cmd_template or "").replace("{prefs_review_path}", "{review_target_path}")
+    becomes {review_target_path} (an existing paired review is never overwritten).
+
+    With the preset's thumbnail "Use Super-preset" on, the review run's thumbnail goes to
+    the thumbnail path from Preferences too: a super-preset with a Thumbnail area carries a
+    bare -ot, which next to -o would write the thumbnail next to the review movie. The added
+    -ot (last on the line, so it wins) sends it to {thumb_target_path} instead."""
+    cmd = (cmd_template or "").replace("{prefs_review_path}", "{review_target_path}")
+    if preset_data:
+        from logic import vfx_transcode as vt
+        if vt.preset_thumbnail_command(preset_data, thumb_format):
+            cmd += f' -ot "{{thumb_target_path}}" -thumbnail_format {vt.thumb_format_arg(thumb_format)}'
+    return cmd
 
 class ItemContext:
     # defaults = logic/schema.py defaults; apply_settings() sets the real values
@@ -67,19 +78,19 @@ class ItemContext:
         """Take the values from the preferences (flat dict) and install.json."""
         from utils import expand_env_vars
         c, i = config or {}, install or {}
-        self.product_name_template = c.get("product_name", "{label}")
+        self.product_name_template = value(c, "product_name")
         self.item_info_templates = {k: c.get(k, "") for k in ITEM_INFO_KEYS}
-        self.item_info_tooltip = bool(c.get("item_info_tooltip", False))
-        self.product_name_camel = c.get("product_name_camel", True)
-        self.stills_thumb_same = c.get("stills_thumb_same", True)
-        self.high_res_size = c.get("thumb_size", 512)
-        self.thumb_quality = c.get("thumb_quality", 80)
-        self.default_fps = c.get("default_fps", 25.0)
-        self.use_fps_from_metadata = c.get("use_fps_from_metadata", True)
-        self.thumb_location = c.get("thumb_location", "Relative to Source Folder")
-        self.thumb_location_path = c.get("thumb_location_path", "_thumbs")
-        self.thumb_suffix = c.get("thumb_suffix", "_thumbnail")
-        self.thumb_format = c.get("thumb_format", ".jpg")
+        self.item_info_tooltip = bool(value(c, "item_info_tooltip"))
+        self.product_name_camel = value(c, "product_name_camel")
+        self.stills_thumb_same = value(c, "stills_thumb_same")
+        self.high_res_size = value(c, "thumb_size")
+        self.thumb_quality = value(c, "thumb_quality")
+        self.default_fps = value(c, "default_fps")
+        self.use_fps_from_metadata = value(c, "use_fps_from_metadata")
+        self.thumb_location = value(c, "thumb_location")
+        self.thumb_location_path = value(c, "thumb_location_path")
+        self.thumb_suffix = value(c, "thumb_suffix")
+        self.thumb_format = value(c, "thumb_format")
         self.ffmpeg_path = expand_env_vars(i.get("ffmpeg_path", "ffmpeg.exe"))
         self.ffprobe_path = expand_env_vars(i.get("ffprobe_path", "ffprobe.exe"))
         self.oiiotool_path = expand_env_vars(i.get("oiiotool_path", "oiiotool.exe"))
@@ -100,6 +111,13 @@ class ItemContext:
 
     def prefs_review_path(self, item):
         return self._get_prefs_review_path(item)
+
+    def thumb_target_path(self, item):
+        """The thumbnail path from Preferences, never a paired thumbnail file (a review run's
+        own thumbnail must not overwrite one)."""
+        return item_paths.thumb_path(item.file_path, item.is_sequence, self.source_folder,
+                                     self.thumb_location, self.thumb_location_path,
+                                     self.thumb_suffix, self.thumb_format)
 
     def review_target_path(self, item):
         """Where a review conversion writes: always the preset's Review Loc / Rev. Path /

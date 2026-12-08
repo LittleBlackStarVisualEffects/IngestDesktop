@@ -81,17 +81,10 @@ class TestShowReviews(unittest.TestCase):
         self.assertFalse(win.spreadsheet.table.isRowHidden(0))
         self.assertFalse(win.spreadsheet.table.isRowHidden(1))
 
-        # Row 0 (non-review item) should be deselected, Row 1 (review item) should be selected
+        # the selection stays as it was: row 0 still selected, the review rows are not
         selected_rows = [idx.row() for idx in win.spreadsheet.table.selectionModel().selectedRows()]
-        self.assertNotIn(0, selected_rows)
-        self.assertIn(1, selected_rows)
-
-        # Check Desktop (thumbnail area) selection
-        thumb_exr = win.thumb_area.item_to_thumb.get(item_exr)
-        thumb_mp4 = win.thumb_area.item_to_thumb.get(item_mp4)
-        if thumb_exr and thumb_mp4:
-            self.assertFalse(thumb_exr.isSelected())
-            self.assertTrue(thumb_mp4.isSelected())
+        self.assertIn(0, selected_rows)
+        self.assertNotIn(1, selected_rows)
 
         win.close()
 

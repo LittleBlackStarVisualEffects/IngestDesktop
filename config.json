@@ -19,6 +19,8 @@
         "ayon_csv_ingest_task": "csvingest",
         "ayon_csv_preset": "Default",
         "ayon_ignore_validators": true,
+        "publish_skip_check_errors": true,
+        "publish_skip_check_warnings": false,
         "ayon_ingest_check": true,
         "get_ayon_thumbnails": true,
         "ayon_version_status": "Pending Review",
@@ -45,25 +47,25 @@
         "version_regex": "_v(\\d+)",
         "version_repl": "",
         "folder_parse": "File Name Only",
-        "folder_regex": "([^_]*_[^_]*_[^_]*_[^_]*)(.*)",
+        "folder_regex": "",
         "folder_repl": "",
         "folder_capitalization": "Keep Original",
         "task_parse": "File Name Only",
-        "task_regex": "comp",
+        "task_regex": "^[^_]*_[^_]*_[^_]*_([^_]*)_.*$",
         "task_repl": "",
         "task_capitalization": "Keep Original",
-        "fixed_task_name_enabled": true,
+        "fixed_task_name_enabled": false,
         "fixed_task_name": "lgt",
-        "variant_parse": "Folder -2",
-        "variant_regex": ".*",
+        "variant_parse": "Folder -1",
+        "variant_regex": "",
         "variant_repl": "",
         "variant_capitalization": "Pascal Case",
         "sequence_parse": "File Name Only",
-        "sequence_regex": "[^_]*_([^_]*)_[^_]*.",
+        "sequence_regex": "",
         "sequence_repl": "",
         "sequence_capitalization": "Keep Original",
         "episode_parse": "File Name Only",
-        "episode_regex": "^[^_]*_[^_]*_[^_]*_([^_]*).*$",
+        "episode_regex": "",
         "episode_repl": "",
         "episode_capitalization": "Keep Original",
         "auto_assign_multi_match": true,
@@ -93,11 +95,11 @@
         "run_review_after_scan": false,
         "skip_existing_thumbs": true,
         "skip_existing_reviews": true,
-        "default_fps": 24.0,
+        "default_fps": 25.0,
         "use_fps_from_metadata": true,
         "seq_thumb_frame": "Middle",
         "thumb_size": 512,
-        "thumb_location": "Custom",
+        "thumb_location": "Relative to Source Folder",
         "thumb_location_path": "_thumbs",
         "thumb_suffix": "_thumbnail",
         "thumb_format": ".jpg",
@@ -105,6 +107,8 @@
         "cmd_stills": "{ffmpeg} -i \"{filename}\" -vf \"scale=if(gte(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,iw)\\,-4):if(lt(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,ih)\\,-4)\" -y \"{prefs_thumb_path}\"",
         "cmd_videos": "{ffmpeg} -ss {metadata.seq_thumbnail_time} -i \"{filename}\" -vframes 1 -vf \"scale=if(gte(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,iw)\\,-4):if(lt(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,ih)\\,-4)\" -y \"{prefs_thumb_path}\"",
         "cmd_sequences": "{ffmpeg} -i \"{metadata.seq_thumbnail_path}\" -vf \"scale=if(gte(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,iw)\\,-4):if(lt(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,ih)\\,-4)\" -y \"{prefs_thumb_path}\"",
+        "rescan_after_conversions": true,
+        "timeout_enabled": true,
         "timeout_seconds": 3000
     },
     "Pairing": {
@@ -122,9 +126,9 @@
     },
     "GUI": {
         "default_columns": 2,
-        "default_text_size": 15,
+        "default_text_size": 21,
         "default_thumb_size": 1024,
-        "label_allowed_chars": "^[a-zA-Z_-0-9]$",
+        "label_allowed_chars": "^[a-zA-Z_0-9-]+$",
         "disable_inline_video": false,
         "edge_swipe_panels": false,
         "drawing_cache_location": "relative to source folder",
@@ -136,16 +140,16 @@
         "presets": {
             "stills": [
                 {
-                    "Name": "Jpeg Image",
+                    "Name": "Jpeg 709",
                     "Filter By": "Extension",
                     "Filter": "jpg",
                     "Product Type": "image",
                     "Variant": "{label}",
                     "CamelCase": true,
                     "Representation": "jpg",
-                    "Colorspace": "Output - sRGB",
+                    "Colorspace": "Output - Rec.709",
                     "Tags": "passing",
-                    "FPS": 24.0,
+                    "FPS": 25.0,
                     "FPS Override": true,
                     "FPS From Metadata": true,
                     "Handle Start": 0,
@@ -162,22 +166,23 @@
                     "Review Format": ".mp4",
                     "Convert Review Command": "",
                     "Review Representation": "h264",
-                    "Review Colorspace": "Output - sRGB",
+                    "Review Colorspace": "Output - Rec.709",
                     "Review Tags": "passing;ftracreview;webreview",
                     "Enabled": true,
+                    "Checks": [],
                     "Active": false
                 },
                 {
-                    "Name": "just png",
+                    "Name": "Png 709",
                     "Filter By": "Extension",
                     "Filter": "png",
                     "Product Type": "image",
                     "Variant": "{label}",
                     "CamelCase": true,
                     "Representation": "png",
-                    "Colorspace": "Output - sRGB",
+                    "Colorspace": "Output - Rec.709",
                     "Tags": "passing;ftrackreview",
-                    "FPS": 24.0,
+                    "FPS": 25.0,
                     "FPS Override": true,
                     "FPS From Metadata": false,
                     "Handle Start": 0,
@@ -194,9 +199,10 @@
                     "Review Format": ".mp4",
                     "Convert Review Command": "",
                     "Review Representation": "h264",
-                    "Review Colorspace": "Output - sRGB",
+                    "Review Colorspace": "Output - Rec.709",
                     "Review Tags": "passing;ftracreview;webreview",
                     "Enabled": true,
+                    "Checks": [],
                     "Active": true
                 }
             ],
@@ -231,6 +237,38 @@
                     "Review Colorspace": "Output - Rec.709",
                     "Review Tags": "passing;ftrackreview;webreview",
                     "Enabled": true,
+                    "Checks": [
+                        {
+                            "enabled": true,
+                            "if": {
+                                "left": "",
+                                "op": "equals",
+                                "right": ""
+                            },
+                            "check": {
+                                "left": "{metadata.compression}",
+                                "op": "in",
+                                "right": "zips, zip"
+                            },
+                            "mode": "error",
+                            "message": "Exr compresison is wrong ({metadata.compression}), zips or zip expected"
+                        },
+                        {
+                            "enabled": true,
+                            "if": {
+                                "left": "",
+                                "op": "equals",
+                                "right": ""
+                            },
+                            "check": {
+                                "left": "{metadata.width}x{metadata.height}",
+                                "op": "equals",
+                                "right": "4608x2592"
+                            },
+                            "mode": "error",
+                            "message": "Wrong resotution ({metadata.width}x{metadata.height}), 4608x2592 expected."
+                        }
+                    ],
                     "Active": true
                 },
                 {
@@ -238,10 +276,10 @@
                     "Filter By": "Extension",
                     "Filter": "*",
                     "Product Type": "render",
-                    "Variant": "{label}",
-                    "CamelCase": false,
+                    "Variant": "{variant_parsed}",
+                    "CamelCase": true,
                     "Representation": "{extension}",
-                    "Colorspace": "sRGB",
+                    "Colorspace": "Output - Rec.709",
                     "Tags": "passing",
                     "FPS": 25.0,
                     "FPS Override": true,
@@ -252,17 +290,18 @@
                     "Convert Thumbnail": true,
                     "Convert Thumbnail Override": false,
                     "Convert Thumbnail Command": "",
-                    "Thumbnail Use Super Preset": false,
+                    "Thumbnail Use Super Preset": true,
                     "Convert Review": true,
                     "Review Location": "Relative to Source Folder",
                     "Review Path": "_reviews",
                     "Review Suffix": "_review",
                     "Review Format": ".mp4",
-                    "Convert Review Command": "",
+                    "Convert Review Command": "{vfxtranscode} -i \"{file_path}\" -super_preset \"EXR AP0 to mp4 1080p\" -o \"{prefs_review_path}\"",
                     "Review Representation": "h264",
-                    "Review Colorspace": "Output - sRGB",
+                    "Review Colorspace": "Output - Rec.709",
                     "Review Tags": "passing;ftracreview;webreview",
                     "Enabled": true,
+                    "Checks": [],
                     "Active": false
                 }
             ],
@@ -294,13 +333,30 @@
                     "Review Format": ".mp4",
                     "Convert Review Command": "",
                     "Review Representation": "h264",
-                    "Review Colorspace": "Output - sRGB",
+                    "Review Colorspace": "Output - Rec.709",
                     "Review Tags": "passing;ftrackreview;webreview",
                     "Enabled": true,
+                    "Checks": [
+                        {
+                            "enabled": true,
+                            "if": {
+                                "left": "",
+                                "op": "equals",
+                                "right": ""
+                            },
+                            "check": {
+                                "left": "{metadata.codecname}",
+                                "op": "not equals",
+                                "right": "h264"
+                            },
+                            "mode": "error",
+                            "message": ""
+                        }
+                    ],
                     "Active": false
                 },
                 {
-                    "Name": "mooov",
+                    "Name": "mov",
                     "Filter By": "Extension",
                     "Filter": "mov",
                     "Product Type": "render",
@@ -329,6 +385,7 @@
                     "Review Colorspace": "Output - Rec.709",
                     "Review Tags": "passing;ftrackreview;webreview",
                     "Enabled": true,
+                    "Checks": [],
                     "Active": true
                 }
             ],
@@ -349,11 +406,11 @@
                     "Handle Start": 0,
                     "Handle End": 0,
                     "Slate Exists": false,
-                    "Convert Thumbnail": true,
+                    "Convert Thumbnail": false,
                     "Convert Thumbnail Override": false,
                     "Convert Thumbnail Command": "",
                     "Thumbnail Use Super Preset": false,
-                    "Convert Review": true,
+                    "Convert Review": false,
                     "Review Location": "Relative to Source Folder",
                     "Review Path": "_reviews",
                     "Review Suffix": "_review",
@@ -363,6 +420,7 @@
                     "Review Colorspace": "Output - sRGB",
                     "Review Tags": "passing;ftracreview;webreview",
                     "Enabled": true,
+                    "Checks": [],
                     "Active": true
                 }
             ]
@@ -373,8 +431,8 @@
             "videos": ".mov .mp4 .mxf",
             "other": ".nk"
         },
-        "item_info_stills": "STILL\n{ayon_folder_path}/{ayon_task_name}\n{metadata.width}x{metadata.height}\n{prefs_thumb_path}",
-        "item_info_sequences": "SEQUENCE\n{ayon_folder_path}{product_type}{task_name}{variant}{version}{repre}\n{metadata.width}x{metadata.height} length={metadata.nb_frames}\n{prefs_thumb_path}",
+        "item_info_stills": "STILL\n{variant}{version}{repre}\n{ayon_folder_path}{product_type}{task_name}\n{metadata.width}x{metadata.height}\n",
+        "item_info_sequences": "SEQUENCE {metadata.compression}\nvariant/repre: {variant}/{repre}\nfolder: {ayon_folder_path}\ntask: {task_name} \nproduct: {product_type} \n{metadata.width}x{metadata.height} length={metadata.nb_frames}",
         "item_info_videos": "VIDEO {extension}\n{metadata.width}x{metadata.height}, ln={metadata.nb_frames}\n{ayon_folder_path}{product_type}{task_name}{variant}{version}{repre}\n",
         "item_info_other": "OTHER\n{ayon_folder_path}/{task_name}\n",
         "stills_start_frame": 1001,
@@ -388,22 +446,22 @@
         "group_do_not_export_missing_repres": true,
         "group_definitions": [
             {
-                "name": "Group 1",
+                "name": "CG-with-Review",
                 "enabled": true,
                 "task_types": "",
                 "task_names": "",
-                "always_repres": "",
-                "always_or_convert_repres": "",
+                "always_repres": "exr",
+                "always_or_convert_repres": "mp4",
                 "optional_repres": "",
                 "inheritance_repre_priority": "",
-                "review_repre": "",
+                "review_repre": "mp4",
                 "thumb_source_repre": "",
-                "inherit_columns": ""
+                "inherit_columns": "",
+                "no_publish_on_always_errors": true,
+                "no_publish_on_optional_errors": true,
+                "no_publish_on_review_errors": true
             }
         ],
         "review_extensions": ".mp4"
-    },
-    "Other": {
-        "item_info_generic": ""
     }
 }

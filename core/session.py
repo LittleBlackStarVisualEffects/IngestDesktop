@@ -1,4 +1,6 @@
 """core.Session - see core/__init__.py."""
+from logic.settings import timeout_seconds as prefs_timeout
+from logic.settings import value
 import os
 
 from logic import settings as prefs_io
@@ -47,10 +49,17 @@ def load_preferences(folder=None, preset=None, user=True):
 
 
 class Session:
-    def __init__(self, config=None, install=None, preset=None, folder=None, log=None):
+    def __init__(self, config=None, install=None, preset=None, folder=None, log=None,
+                 pairing_folder=None):
+        """pairing_folder: where pairing.json (the remembered Unpair / Pair decisions,
+        logic/pairing_store.py) is read from. Default: the app folder when the
+        preferences are loaded from disk; none when `config` is given."""
         if config is None:
             config, loaded_install = load_preferences(folder, preset)
             install = loaded_install if install is None else install
+            if pairing_folder is None:
+                pairing_folder = folder or _app_folder()
+        self.pairing_folder = pairing_folder
         self.config = config
         self.install = install or {}
         self.log = log or (lambda text: None)
@@ -67,35 +76,47 @@ class Session:
         """Scan a folder like the app does (sequences, pairing, tags, presets[, metadata])."""
         from utils import expand_env_vars
         c, i = self.config, self.install
+        if self.pairing_folder:
+            from logic import pairing_store
+            pairing_store.to_config(c, pairing_store.load_for(self.pairing_folder, folder))
         result = {}
         events = {"finished": lambda items: result.setdefault("items", items),
                   "log": self.log, "status_text": self.log}
         core = ScanCore(
             folder, recursive=recursive,
-            version_regex=c.get("version_regex"), thumbnail_size=c.get("default_thumb_size"),
-            age_source=c.get("age_source"), detect_sequences=c.get("detect_sequences"),
-            seq_thumb_frame=c.get("seq_thumb_frame"), extensions=c.get("extensions", {}),
-            presets=c.get("presets", {}), stills_start_frame=c.get("stills_start_frame"),
-            stills_end_frame=c.get("stills_end_frame"), video_start_from_tc=c.get("video_start_from_tc"),
-            video_start_frame=c.get("video_start_frame"),
+            version_regex=value(c, "version_regex"), thumbnail_size=value(c, "default_thumb_size"),
+            age_source=value(c, "age_source"), detect_sequences=value(c, "detect_sequences"),
+            seq_thumb_frame=value(c, "seq_thumb_frame"), extensions=value(c, "extensions"),
+            presets=value(c, "presets"), stills_start_frame=value(c, "stills_start_frame"),
+            stills_end_frame=value(c, "stills_end_frame"), video_start_from_tc=value(c, "video_start_from_tc"),
+            video_start_frame=value(c, "video_start_frame"),
             ffmpeg_path=expand_env_vars(i.get("ffmpeg_path", "ffmpeg.exe")),
             ffprobe_path=expand_env_vars(i.get("ffprobe_path", "ffprobe.exe")),
             oiiotool_path=expand_env_vars(i.get("oiiotool_path", "oiiotool.exe")),
             ocio_config=expand_env_vars(i.get("ocio_config", "")),
-            stills_thumb_same=c.get("stills_thumb_same"), thumb_suffix=c.get("thumb_suffix"),
-            thumb_format=c.get("thumb_format"), thumb_location=c.get("thumb_location"),
-            thumb_location_path=c.get("thumb_location_path"), timeout=c.get("timeout_seconds"),
-            default_fps=c.get("default_fps"), use_fps_from_metadata=c.get("use_fps_from_metadata"),
-            drawing_cache_location=c.get("drawing_cache_location"),
-            drawing_cache_path=c.get("drawing_cache_path"),
+            stills_thumb_same=value(c, "stills_thumb_same"), thumb_suffix=value(c, "thumb_suffix"),
+            thumb_format=value(c, "thumb_format"), thumb_location=value(c, "thumb_location"),
+            thumb_location_path=value(c, "thumb_location_path"), timeout=prefs_timeout(c),
+            default_fps=value(c, "default_fps"), use_fps_from_metadata=value(c, "use_fps_from_metadata"),
+            drawing_cache_location=value(c, "drawing_cache_location"),
+            drawing_cache_path=value(c, "drawing_cache_path"),
             ignore_enabled=bool(ignore_text), ignore_text=ignore_text,
-            config=dict(c), pair_existing_media=c.get("pair_existing_media"),
+            config=dict(c), pair_existing_media=value(c, "pair_existing_media"),
             events=events)
         if not metadata:
             core._fetch_metadata = lambda items: None
         core.scan()
         self.context.source_folder = folder
-        return result.get("items", [])
+        items = result.get("items", [])
+        self.apply_grouping(items)
+        return items
+
+    def apply_grouping(self, items):
+        """Group keys, group definitions, review flags, group-review pairing and column
+        inheritance - the pass the app runs before export / publish. Run it again after
+        changing items (assignments, variants...), as the app does."""
+        from logic.grouping_engine import apply_grouping
+        return apply_grouping(items, self.config, self.context)
 
     # -- tokens / CSV ------------------------------------------------------------
     def expand(self, template, item):
@@ -105,7 +126,7 @@ class Session:
         return self.context.product_name(item)
 
     def csv_columns(self):
-        return csv_export.parse_columns(self.config.get("csv_columns", ""))
+        return csv_export.parse_columns(value(self.config, "csv_columns"))
 
     def csv_rows(self, items, only_enabled=True):
         items = [it for it in items if it.is_tagged] if only_enabled else list(items)
@@ -114,7 +135,7 @@ class Session:
     def export_csv(self, items, path, only_enabled=True):
         items = [it for it in items if it.is_tagged] if only_enabled else list(items)
         csv_export.write_csv(path, items, self.csv_columns(), self.expand,
-                             self.config.get("csv_delimiter", ","), self.config.get("csv_quotechar", '"'))
+                             value(self.config, "csv_delimiter"), value(self.config, "csv_quotechar"))
         return path
 
     # -- publish ------------------------------------------------------------------
@@ -127,8 +148,8 @@ class Session:
         Statuses in AYON are only changed with set_statuses=True."""
         if api is None:
             import ayon_api as api
-        headers, rows = read_csv(csv_path, self.config.get("csv_delimiter", ","),
-                                 self.config.get("csv_quotechar", '"'))
+        headers, rows = read_csv(csv_path, value(self.config, "csv_delimiter"),
+                                 value(self.config, "csv_quotechar"))
         cols = find_columns(headers)
 
         def cell(row, key):

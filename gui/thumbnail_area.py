@@ -306,42 +306,42 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         selected_thumbs = self.scene.selectedItems()
         if not selected_thumbs:
             return
-            
+
         dialog = SequenceRenameDialog(self)
-        if dialog.exec():
-            vals = dialog.get_values()
-            
-            # Sort thumbs: Top-to-Bottom, then Left-to-Right
-            def sort_key(thumb):
-                # Using a rounded Y to group items in the same row
-                # Line height is roughly font_size * 1.5 + size
-                row_h = self.slider_thumb_size.value() + 50 
-                return (round(thumb.y() / row_h), thumb.x())
-            
-            sorted_thumbs = sorted(selected_thumbs, key=sort_key)
-            
-            prefix = vals["prefix"]
-            start = vals["start"]
-            zeroes = vals["zeroes"]
-            suffix = vals["suffix"]
-            add_counter = vals.get("add_counter", True)
-            
-            for i, thumb in enumerate(sorted_thumbs):
-                if add_counter:
-                    counter = start + i
-                    new_label = f"{prefix}{counter:0{zeroes}d}{suffix}"
-                else:
-                    new_label = f"{prefix}{suffix}"
-                
-                try:
-                    all_items = getattr(self.model, "all_items", self.model.items)
-                    row = all_items.index(thumb.data)
-                    idx = self.model.index(row, 2) # Column 2 is Label
-                    self.model.setData(idx, new_label, Qt.EditRole)
-                except ValueError:
-                    continue
-            
-            self.model.layoutChanged.emit()
+        if not dialog.exec():
+            return
+        vals = dialog.get_values()
+        self.apply_sequence_rename([t for t in selected_thumbs if hasattr(t, "data")], vals)
+
+    def apply_sequence_rename(self, thumbs, vals):
+        """Number the selected items in on-canvas order (top to bottom, then left to right):
+        labels (vals, if "label_on") and Variant User (vals["variant"], if "on"). Paired
+        reviews are not counted: they get their main item's label (variant follows anyway)."""
+        row_h = self.slider_thumb_size.value() + 50  # rows: thumbnail size + label line
+        order = sorted(thumbs, key=lambda t: (round(t.y() / row_h), t.x()))
+        items = []
+        for t in order:
+            it = t.data
+            main = getattr(it, "pair_main", None)
+            if main is not None:
+                it = main  # a review stands for its main item
+            if it not in items:
+                items.append(it)
+        all_items = getattr(self.model, "all_items", self.model.items)
+        var = vals.get("variant") or {}
+        for i, item in enumerate(items):
+            try:
+                row = all_items.index(item)
+            except ValueError:
+                continue
+            if vals.get("label_on", True):
+                self.model.setData(self.model.index(row, 2), SequenceRenameDialog.make_text(vals, i), Qt.EditRole)
+                for rev in list(getattr(item, "paired_reviews", []) or []):
+                    if rev in all_items:
+                        self.model.setData(self.model.index(all_items.index(rev), 2), item.label, Qt.EditRole)
+            if var.get("on"):
+                self.model.setData(self.model.index(row, 4), SequenceRenameDialog.make_text(var, i), Qt.EditRole)
+        self.model.layoutChanged.emit()
 
     def _show_fast_tooltip(self):
         if not self._last_tooltip_local_pos: return
@@ -363,6 +363,9 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         self._pair_prev_sel = cur
         if not getattr(self, "show_reviews", False) or cur == prev:
             return
+        from PySide6.QtWidgets import QApplication as _QA
+        if _QA.keyboardModifiers() & Qt.AltModifier:
+            return  # Alt: the pair is unlocked - only what was clicked / banded is selected
 
         def partners(thumb):
             data = getattr(thumb, "data", None)
@@ -399,6 +402,22 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         finally:
             self._pair_sel_busy = False
         self._pair_prev_sel = {t for t in self.scene.selectedItems() if isinstance(t, ThumbnailItem)}
+
+    def _unlock_pair_for(self, item):
+        """Alt+click / Alt+drag on an item: select just that item (not its paired main /
+        reviews), so it moves on its own. The next plain click links the pair again."""
+        t = item
+        while t is not None and not isinstance(t, ThumbnailItem):
+            t = t.parentItem()
+        if t is None:
+            return
+        self._pair_sel_busy = True
+        try:
+            self.scene.clearSelection()
+            t.setSelected(True)
+        finally:
+            self._pair_sel_busy = False
+        self._pair_prev_sel = {t}
 
     def _on_scene_selection_changed(self):
         self._select_pair_partners()
@@ -603,6 +622,8 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
                     if clicked_empty:
                         self._marked_placement_pos = self.view.mapToScene(event.pos())
                         self._show_placement_marker(self._marked_placement_pos)
+                    elif event.modifiers() & Qt.AltModifier:
+                        self._unlock_pair_for(self._item_at(event.pos()))
 
                 if event.button() == Qt.RightButton:
                     # Select the item under the mouse if it's not already selected,
@@ -940,16 +961,12 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         self.scene.update()
 
     def _on_show_info_toggled(self, checked):
-        """Info button clicked: show/hide the Item Info text and make room for it."""
-        self.set_show_info(checked, shift=True)
+        """Info button clicked: show/hide the Item Info text."""
+        self.set_show_info(checked)
 
-    def set_show_info(self, checked, shift=False):
-        """Show the Item Info text right of the items.
-
-        shift=True moves the items sideways so the text has room: every item is pushed
-        right by the info width of the columns left of it (and back when turned off),
-        so the arrangement is kept. shift=False only switches the drawing (restoring a
-        saved layout that already has the room)."""
+    def set_show_info(self, checked):
+        """Show the Item Info text right of the items. Never moves the items - the
+        text may overlap a neighbour where there is no room; an Arrange makes room."""
         checked = bool(checked)
         if self.btn_show_info.isChecked() != checked:
             self.btn_show_info.setChecked(checked)
@@ -959,8 +976,6 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         for t in thumbs:
             t.prepareGeometryChange()
         self.scene.show_info = checked
-        if shift and thumbs:
-            self._shift_for_info(thumbs, 1 if checked else -1)
         for t in thumbs:
             t.update()
         if hasattr(self, "_grow_scene_rect"):
@@ -969,37 +984,6 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         self.view.viewport().update()
         if hasattr(self, "update_video_overlay_geometry"):
             self.update_video_overlay_geometry()
-
-    def _shift_for_info(self, thumbs, direction):
-        from gui.canvas.thumbnail_item import info_width
-        cols = sorted({round(t.pos().x()) for t in thumbs})
-        uniq = []
-        for x in cols:  # items within 1px are one column
-            if not uniq or x - uniq[-1] > 1:
-                uniq.append(x)
-
-        def col_of(t):
-            x = round(t.pos().x())
-            return max(i for i, u in enumerate(uniq) if u <= x + 1)
-
-        widest = [0.0] * len(uniq)
-        for t in thumbs:
-            c = col_of(t)
-            widest[c] = max(widest[c], info_width(getattr(t, "size", 150)))
-        offset, acc = [], 0.0
-        for w in widest:
-            offset.append(acc)
-            acc += w
-        for t in thumbs:
-            dx = direction * offset[col_of(t)]
-            if not dx:
-                continue
-            x, y = t.pos().x() + dx, t.pos().y()
-            t.setPos(x, y)
-            t.data.position = (x, y)
-            key = self._get_item_key(t.data) if hasattr(self, "_get_item_key") else None
-            if key and hasattr(self, "item_positions"):
-                self.item_positions[key] = (x, y)
 
     def set_info_align(self, align):
         self.scene.info_align = align if align in ("Top", "Center", "Bottom") else "Top"
@@ -1086,9 +1070,10 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
 
         # Inspector: every key/value of the item (only for exactly one item)
         action_inspector = QAction(hk.label("Inspector...", hk.INSPECTOR), self)
-        action_inspector.setEnabled(len(target_items) == 1)
-        if len(target_items) == 1:
-            one = target_items[0].data
+        from logic.items import single_main
+        one = single_main([t.data for t in target_items])  # a main item with its reviews: the main
+        action_inspector.setEnabled(one is not None)
+        if one is not None:
             action_inspector.triggered.connect(lambda checked=False, it=one: self.label_action_requested.emit("inspector", it))
         menu.addAction(action_inspector)
         

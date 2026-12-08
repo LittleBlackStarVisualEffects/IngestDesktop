@@ -12,6 +12,7 @@ sent once per version / product / task, not once per row.
 Per row the result is "OK" or "Failed: <reason>", with the same wording as before.
 """
 import csv
+from logic.settings import value
 import re
 
 OK = "OK"
@@ -209,7 +210,7 @@ class IngestChecker:
     # -- statuses ----------------------------------------------------------
     def _set_statuses(self, ok_rows):
         s, api, project = self.s, self.api, self.project
-        status = s.get("ayon_version_status", "Pending Review")
+        status = value(s, "ayon_version_status")
         done_versions, done_products, done_tasks = set(), set(), set()
 
         def update(kind, key, fn, label, new_status):
@@ -219,8 +220,8 @@ class IngestChecker:
             except Exception as e:
                 self.log("warning", f"Failed to update AYON {kind} status for {label}: {e}")
 
-        want_task = s.get("set_task_status_after_check", True)
-        want_neighbour = s.get("set_neighbour_status_after_check", False)
+        want_task = value(s, "set_task_status_after_check")
+        want_neighbour = value(s, "set_neighbour_status_after_check")
         tasks = None
         if ok_rows and (want_task or want_neighbour):
             try:
@@ -230,12 +231,12 @@ class IngestChecker:
                 tasks = {}
 
         for row, folder, product, version in ok_rows:
-            if s.get("set_version_status_after_check", True) and version["id"] not in done_versions:
+            if value(s, "set_version_status_after_check") and version["id"] not in done_versions:
                 done_versions.add(version["id"])
                 update("version", version["id"],
                        lambda: api.update_version(project, version_id=version["id"], status=status),
                        f"{row.version} (ID: {version['id']})", status)
-            if s.get("set_product_status_after_check", True) and product["id"] not in done_products:
+            if value(s, "set_product_status_after_check") and product["id"] not in done_products:
                 done_products.add(product["id"])
                 update("product", product["id"],
                        lambda: api.update_product(project, product_id=product["id"], status=status),
@@ -244,7 +245,7 @@ class IngestChecker:
                 continue
             folder_tasks = tasks.get(folder["id"], [])
             if want_task:
-                name = row.task or s.get("ayon_csv_ingest_task", "csvingest")
+                name = row.task or value(s, "ayon_csv_ingest_task")
                 task = next((t for t in folder_tasks if (t.get("name") or "").lower() == name.lower()), None)
                 if task is None:
                     self.log("warning", f"Task '{name}' not found under folder {row.folder_path}")
@@ -254,8 +255,8 @@ class IngestChecker:
                            lambda: api.update_task(project, task_id=task["id"], status=status),
                            task["name"], status)
             if want_neighbour:
-                name = s.get("neighbour_task_name", "comp")
-                n_status = s.get("neighbour_task_status", "Ready to start")
+                name = value(s, "neighbour_task_name")
+                n_status = value(s, "neighbour_task_status")
                 task = next((t for t in folder_tasks if (t.get("name") or "").lower() == (name or "").lower()), None)
                 if not name:
                     continue

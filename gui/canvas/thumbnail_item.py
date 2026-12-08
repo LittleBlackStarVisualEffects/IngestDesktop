@@ -22,8 +22,13 @@ MAX_ITEM_SIZE = 20000
 
 # "Info" toggle: the Item Info text is drawn to the right of the image, in a column
 # as wide as INFO_RATIO x the item size (so it scales with the item like the image).
-INFO_RATIO = 1.0
+INFO_RATIO = 0.5
 INFO_GAP = 8
+
+
+STATE_THUMB_COLOR = "#00e5ff"   # cyan: thumbnail state dot (Info toggle)
+STATE_FAILED_COLOR = "#ff1744"  # red disk: failed / not found
+REVIEW_FRAME_COLOR = "#ff00ff"  # magenta (as in the File panel) frame of review movies (Show Reviews + Show Frames)
 
 
 def info_width(size):
@@ -56,7 +61,12 @@ class ThumbnailItem(QGraphicsObject):
         return bool(sc is not None and getattr(sc, "show_info", False))
 
     def _info_w(self):
-        return info_width(self.size) if self._info_on() else 0.0
+        return self.info_needed_width() if self._info_on() else 0.0
+
+    def info_needed_width(self):
+        """Width the Info column takes right of the image: INFO_RATIO (half) of the item
+        size plus the gap - the same for every item, as Arrange reserves it."""
+        return info_width(self.size)
 
     def update_tooltip(self, templates, model):
         self.tooltip_templates = templates
@@ -66,6 +76,8 @@ class ThumbnailItem(QGraphicsObject):
         from logic.item_context import item_info_key
         template = (templates or {}).get(item_info_key(self.data), "")
 
+        if self._info_on():
+            self.prepareGeometryChange()  # the Info column's width follows its text
         if template:
             if hasattr(model, "expand_tokens"):
                 expanded = model.expand_tokens(template, self.data)
@@ -124,7 +136,67 @@ class ThumbnailItem(QGraphicsObject):
             line_height = font_size * 1.5
             label_area = line_height * 3.5 + 10
             
-        return QRectF(0, 0, self.size + 20 + self._info_w(), thumb_h + 20 + label_area)
+        dw = self._dots_w()  # state dots left of the frame (Info toggle)
+        return QRectF(-dw, 0, self.size + 20 + self._info_w() + dw, thumb_h + 20 + label_area)
+
+    def _dots_w(self):
+        """Room left of the item for the thumbnail / review state dots (Info toggle)."""
+        return max(12.0, self.size * 0.12) if self._info_on() else 0.0
+
+    def thumbnail_state(self):
+        """"ready", "failed" or "pending" (being made / in the queue)."""
+        d = self.data
+        log = getattr(d, "thumbnail_log", None) or {}
+        if log.get("ok") is False:
+            return "failed"
+        pix = getattr(d, "thumbnail", None)
+        if (pix is not None and not pix.isNull()) or log.get("ok"):
+            return "ready"
+        return "pending"
+
+    def review_state(self):
+        """"ready", "failed", "pending" or None (no review wanted; a review movie itself)."""
+        d = self.data
+        if getattr(d, "is_review", False) or getattr(d, "is_ayon_item", False):
+            return None
+        status = getattr(d, "review_status", "") or ""
+        if status == "done":
+            return "ready"
+        if status == "failed":
+            return "failed"
+        if status in ("waiting", "processing", "submitted"):
+            return "pending"
+        return None  # "do not convert"
+
+    def _paint_state_dots(self, painter, thumb_rect, lod):
+        """Left side of the image: thumbnail (cyan) and review (magenta) state.
+        Ring = needed, not ready yet; ring + red disk = failed / not found; ring + disk of
+        its own colour = ready."""
+        states = [(STATE_THUMB_COLOR, self.thumbnail_state()), (REVIEW_FRAME_COLOR, self.review_state())]
+        states = [(c, s) for c, s in states if s]
+        if not states:
+            return
+        # left of the frame, from the top: a few screen pixels at any zoom, within the room
+        # the item keeps for them (_dots_w)
+        room = self._dots_w()
+        r = min(room * 0.38, max(5.0 / max(lod, 0.01), self.size * 0.03))
+        step = r * 2.6
+        cx = thumb_rect.left() - 4 - room / 2
+        cy = thumb_rect.top() + r
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        for color, state in states:
+            c = QColor(color)
+            pen = QPen(c, r * 0.35)
+            painter.setPen(pen)
+            painter.setBrush(QColor(0, 0, 0, 150))
+            painter.drawEllipse(QPointF(cx, cy), r, r)
+            if state != "pending":
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(STATE_FAILED_COLOR) if state == "failed" else c)
+                painter.drawEllipse(QPointF(cx, cy), r * 0.55, r * 0.55)
+            cy += step
+        painter.restore()
 
     def _paint_info(self, painter, thumb_rect, scale=1.0):
         """Item Info text in a column right of the image, aligned to the image's
@@ -166,7 +238,7 @@ class ThumbnailItem(QGraphicsObject):
 
         br = self.boundingRect()
         full_h = br.height() - label_area - 10
-        rect = QRectF(5, 5, br.width() - 10 - self._info_w(), full_h)
+        rect = QRectF(5, 5, self.size + 10, full_h)
         
         pixmap = self.data.thumbnail
         if pixmap:
@@ -209,7 +281,7 @@ class ThumbnailItem(QGraphicsObject):
 
         br = self.boundingRect()
         full_h = br.height() - label_area - 10
-        rect = QRectF(5, 5, br.width() - 10 - self._info_w(), full_h)
+        rect = QRectF(5, 5, self.size + 10, full_h)
         
         if pixmap:
             scaled = pixmap.size()
@@ -274,7 +346,10 @@ class ThumbnailItem(QGraphicsObject):
 
             # Inner Border (Tagging)
             if self.data.is_tagged:
-                tag_color = QColor("#76ff03") if self.data.ayon_path else QColor("#558b2f")
+                if getattr(self.data, "is_review", False):
+                    tag_color = QColor(REVIEW_FRAME_COLOR)  # reviews stand out from regular items
+                else:
+                    tag_color = QColor("#76ff03") if self.data.ayon_path else QColor("#558b2f")
             else:
                 tag_color = QColor("#c62828")
             tag_pen = QPen(tag_color, max(1, base_w // 2))
@@ -322,6 +397,9 @@ class ThumbnailItem(QGraphicsObject):
             # same size and zoom rule as the label text
             info_scale = min(1.0 / (lod ** 0.6), 5.0) if lod < 0.9 else 1.0
             self._paint_info(painter, thumb_rect, info_scale)
+        # 4c. Thumbnail / review state dots on the left side ("Info" toggle)
+        if self._info_on():
+            self._paint_state_dots(painter, thumb_rect, lod)
 
         # Draw Ingest Check status triangle in top-left corner
         ingest_status = getattr(self.data, "ingest_status", "unknown")

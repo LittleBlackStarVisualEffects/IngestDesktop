@@ -12,6 +12,27 @@ from logic.items import (ImageItem, INHERITED_FIELDS, FORWARDED_FIELDS, parse_ve
                          link_pairs_from_metadata, _inherited_field, _norm_fp)
 
 
+
+def _is_checked(value):
+    """A check state from a view: the enum, or a plain int (PySide6 passes 2 for Checked,
+    and 2 == Qt.Checked is False there)."""
+    try:
+        return int(getattr(value, "value", value)) == int(Qt.Checked.value)
+    except (TypeError, ValueError):
+        return value == Qt.Checked
+
+
+GROUP_NAME_HEADER = "Group Name"  # column 6 header while Show Grouped is on
+CHECK_ERROR_BG = "#5a1e1e"    # row of an item with failed Error checks
+CHECK_WARNING_BG = "#4a3815"  # row of an item with failed Warning checks
+
+
+def check_messages(item):
+    """Tooltip text of the item's failed checks ("" when none)."""
+    lines = [f"Error: {m}" for m in (getattr(item, "check_errors", None) or [])]
+    lines += [f"Warning: {m}" for m in (getattr(item, "check_warnings", None) or [])]
+    return "\n".join(lines)
+
 class ImageTableModel(ItemContext, QAbstractTableModel):
     data_changed = Signal()
     # (label, regex): a typed label did not match Preferences > GUI > Allowed Label Characters
@@ -168,10 +189,12 @@ class ImageTableModel(ItemContext, QAbstractTableModel):
                 return getattr(item, "variant_user", "")
             if col == 5: # Product Name
                 return self.product_name(item)
-            if col == 6: # Group By
+            if col == 6: # Group By (Show Grouped on: Group Name - the matched group definition)
                 key = getattr(item, "group_key", "") or "-"
                 if key.startswith("solo:"):
                     key = "-"  # nothing parsed to group by: a group of its own
+                if getattr(self, "show_grouped", False):
+                    key = getattr(item, "group_name", "") or "-"
                 if getattr(item, "group_error", False):
                     missing_str = ", ".join(getattr(item, "group_missing_repres", []))
                     return f"{key} [Missing: {missing_str}]"
@@ -203,6 +226,16 @@ class ImageTableModel(ItemContext, QAbstractTableModel):
                 return None
                 
         elif role == Qt.ToolTipRole:
+            if col == 6:   # the other of Group Name / Group By
+                key = getattr(item, "group_key", "") or ""
+                key = "-" if key.startswith("solo:") or not key else key
+                name = getattr(item, "group_name", "") or "(no group definition)"
+                blocked = getattr(item, "group_blocked", "")
+                return f"Group Name: {name}\nGroup By: {key}" + (f"\n{blocked}" if blocked else "")
+            checks_tip = check_messages(item)
+            if checks_tip and col != 14:
+                info = self.item_info(item) if getattr(self, "item_info_tooltip", False) else ""
+                return checks_tip + ("\n\n" + info if info else "")
             if col == 14 and item.ayon_path:
                 return {"user": "Assigned by hand (kept by Assign / Guess Assign).",
                         "exact": "Assigned by Assign (exact name match).",
@@ -225,8 +258,12 @@ class ImageTableModel(ItemContext, QAbstractTableModel):
             if col == 0 and (getattr(item, "version_collision", False) or getattr(item, "is_duplicate", False)):
                 return QColor("#ff8c00")
                 
-            if getattr(item, "group_error", False):
+            if getattr(item, "check_errors", None):     # failed Error checks (logic/checks.py)
+                return QColor(CHECK_ERROR_BG)
+            if getattr(item, "group_error", False) or getattr(item, "group_blocked", ""):
                 return QColor("#3e1f1f")
+            if getattr(item, "check_warnings", None):
+                return QColor(CHECK_WARNING_BG)
 
             if getattr(self, "show_grouped", False):
                 g_idx = getattr(item, "group_index", 0)
@@ -254,7 +291,7 @@ class ImageTableModel(ItemContext, QAbstractTableModel):
         col = index.column()
 
         if role == Qt.CheckStateRole and col == 0:
-            item.is_tagged = (value == Qt.Checked)  # on a paired review: the whole pair
+            item.is_tagged = _is_checked(value)  # on a paired review: the whole pair
             # Emit for every row of the pair to refresh ForegroundRole color
             for member in item.pair_members():
                 try:
@@ -291,6 +328,8 @@ class ImageTableModel(ItemContext, QAbstractTableModel):
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if role == Qt.DisplayRole:
             if orientation == Qt.Horizontal:
+                if section == 6 and getattr(self, "show_grouped", False):
+                    return GROUP_NAME_HEADER
                 return self.COLUMNS[section]
             else:
                 return str(section + 1)

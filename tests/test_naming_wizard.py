@@ -39,3 +39,36 @@ class TestNamingWizard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNamingWizardFolders(unittest.TestCase):
+    def test_folder_columns_and_rules_view(self):
+        dlg = PreferencesDialog(settings.defaults(), {})
+        root = "D:/show/shots"
+        files = [f"{root}/sq010/sh020/sq010_sh020_comp_v003.1001.exr", f"{root}/sq020/sh110/sq020_sh110_light_v012.mov"]
+        wiz = NamingWizard(dlg, files, scan_folder=root)
+        self.assertEqual(wiz.combo_example.itemText(0), "sq010/sh020/sq010_sh020_comp_v003.1001.exr")
+        self.assertIn("Folder +2", wiz.columns)
+        self.assertTrue(wiz.checks[("folder", "Folder +2")].isEnabled())
+        self.assertFalse(wiz.checks[("folder", "Folder +3")].isEnabled())   # no 3rd folder
+        wiz.checks[("folder", "Folder +2")].setChecked(True)
+        wiz.checks[("task", 2)].setChecked(True)
+        self.assertEqual(wiz.table.item(1, 1).text(), "sh110")
+        self.assertEqual(wiz.table.item(1, 0).text(), "sq020/sh110/sq020_sh110_light_v012.mov")
+        # Rules view
+        self.assertTrue(wiz.table.isVisibleTo(wiz) and not wiz.rules_table.isVisibleTo(wiz))
+        wiz.btn_rules.click()
+        self.assertTrue(wiz.rules_table.isVisibleTo(wiz) and not wiz.table.isVisibleTo(wiz))
+        from logic.naming import ROLES
+        r = ROLES.index("folder")
+        self.assertEqual(wiz.rules_table.item(r, 0).text(), "Folder +2")
+        wiz._apply()
+        self.assertEqual(dlg.folder_parse.currentText(), "Folder +2")
+
+    def test_mixed_folder_and_part_blocks_apply(self):
+        dlg = PreferencesDialog(settings.defaults(), {})
+        wiz = NamingWizard(dlg, ["D:/r/sq010/a_b.exr"], scan_folder="D:/r")
+        wiz.checks[("folder", 0)].setChecked(True)
+        wiz.checks[("folder", "Folder -1")].setChecked(True)
+        self.assertFalse(wiz.btn_apply.isEnabled())
+        self.assertIn("not both", wiz.lbl_status.text())

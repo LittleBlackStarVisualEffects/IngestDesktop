@@ -5,6 +5,7 @@ Pure Python (no Qt) so it can run inside the scanner thread *before* presets
 and grouping are evaluated, and be unit-tested on its own.
 """
 import os
+from logic.settings import value
 import re
 import logging
 
@@ -59,10 +60,10 @@ def parse_item_tags(item, config, scan_folder=""):
 
     # Version
     # 1. First: Parse dropdown target
-    v_parse = config.get("version_parse", "File Name Only")
+    v_parse = value(config, "version_parse")
     v_target = get_parse_target(item, v_parse, scan_folder)
-    v_regex = config.get("version_regex", r"([._]v|v)(\d+)")
-    v_repl = config.get("version_repl", "")
+    v_regex = value(config, "version_regex")
+    v_repl = value(config, "version_repl")
 
     if v_target:
         v_pattern = v_regex if v_regex else r"(\d+)"
@@ -92,16 +93,22 @@ def parse_item_tags(item, config, scan_folder=""):
 
     # Tags (folder_name, task_name, variant_parsed, sequence, episode)
     tag_config = {
-        "folder_name": (config.get("folder_parse", "File Name Only"), config.get("folder_regex"), config.get("folder_repl", ""), config.get("folder_capitalization", "Keep Original")),
-        "task_name": (config.get("task_parse", "File Name Only"), config.get("task_regex"), config.get("task_repl", ""), config.get("task_capitalization", "Keep Original")),
-        "variant_parsed": (config.get("variant_parse", "File Name Only"), config.get("variant_regex", r"^[^_]*_[^_]*_[^_]*_([^_]*).*$"), config.get("variant_repl", ""), config.get("variant_capitalization", "Keep Original")),
-        "sequence": (config.get("sequence_parse", "File Name Only"), config.get("sequence_regex"), config.get("sequence_repl", ""), config.get("sequence_capitalization", "Keep Original")),
-        "episode": (config.get("episode_parse", "File Name Only"), config.get("episode_regex"), config.get("episode_repl", ""), config.get("episode_capitalization", "Keep Original"))
+        "folder_name": (value(config, "folder_parse"), value(config, "folder_regex"), value(config, "folder_repl"), value(config, "folder_capitalization")),
+        "task_name": (value(config, "task_parse"), value(config, "task_regex"), value(config, "task_repl"), value(config, "task_capitalization")),
+        "variant_parsed": (value(config, "variant_parse"), value(config, "variant_regex"), value(config, "variant_repl"), value(config, "variant_capitalization")),
+        "sequence": (value(config, "sequence_parse"), value(config, "sequence_regex"), value(config, "sequence_repl"), value(config, "sequence_capitalization")),
+        "episode": (value(config, "episode_parse"), value(config, "episode_regex"), value(config, "episode_repl"), value(config, "episode_capitalization"))
     }
 
+    # An item from AYON (a representation) keeps its values; a file gets exactly what the
+    # current rules give - a rule that no longer matches clears the old value, so changing
+    # Auto-Assign preferences takes effect on items that are already loaded.
+    from_ayon = bool(getattr(item, "is_ayon_item", False))
     for tag, (parse_mode, pattern, repl, cap_style) in tag_config.items():
-        if tag == "task_name" and config.get("fixed_task_name_enabled", False):
-            val = config.get("fixed_task_name", "")
+        if not from_ayon:
+            item.metadata.pop(tag, None)
+        if tag == "task_name" and value(config, "fixed_task_name_enabled"):
+            val = value(config, "fixed_task_name")
             val = apply_capitalization(val, cap_style)
             item.metadata["task_name"] = val
             logging.info(f"Using fixed task_name={val} for {item.filename}")

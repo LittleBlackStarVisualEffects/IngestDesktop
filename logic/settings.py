@@ -68,18 +68,30 @@ SESSION = {
     "thumbnails_show_text": True,
     "thumbnails_show_info": False,
     "thumbnails_show_frames": True,
-    "show_reviews": True,
+    "show_reviews": True,       # spreadsheet Show Reviews
+    # panel toggles (gui/window/settings.py GUI_TOGGLES); None = the button's own default
+    "canvas_show_reviews": None,
+    "files_show_reviews": None,
+    "files_unfold": None,
+    "sheet_tagged_only": None,
+    "sheet_assigned_only": None,
+    "sheet_show_grouped": None,
+    "sheet_csv": None,
+    "ayon_assigned_only": None,
+    "ayon_show_representations": None,
+    "ayon_hide_products": None,
     "log_height": 200,          # log panel height (drag its top edge)
     "log_verbosity": "verbose",  # minimal | normal | verbose (log context menu)
-    # "footage|review" pairs the user unpaired (a rescan does not pair them again)
-    "unpaired_reviews": [],
-    # "footage|thumbnail" pairs the user unpaired (a rescan does not pair them again)
-    "unpaired_thumbnails": [],
-    # "main|review" pairs made by hand ("Pair" / "Pair as main"); a rescan keeps them
-    "manual_pairs": [],
-    # "footage|thumbnail" set by hand (File panel > Set as Thumbnail); a rescan keeps them
-    "manual_thumbnails": [],
 }
+
+# Pairing decisions (Unpair / Pair / Set as Review / Set as Thumbnail): in the running
+# config they hold the decisions of the scanned folder; they are stored in pairing.json
+# (logic/pairing_store.py), never in config.json, session.json or presets.
+#   unpaired_reviews     "footage|review" pairs the user unpaired
+#   unpaired_thumbnails  "footage|thumbnail" pairs the user unpaired
+#   manual_pairs         "main|review" pairs made by hand ("Pair" / "Pair as main")
+#   manual_thumbnails    "footage|thumbnail" set by hand (Set as Thumbnail)
+RUNTIME_KEYS = ("unpaired_reviews", "unpaired_thumbnails", "manual_pairs", "manual_thumbnails")
 
 # Keys that belong to install.json (per machine). Listed so they are never
 # written into config.json / presets.
@@ -95,6 +107,29 @@ INSTALL_KEYS = {
 # Credentials: kept in secrets.json only, never in install.json, config.json, presets
 # or project files.
 SECRET_KEYS = ("ayon_api_key", "ftrack_api_key")
+
+
+def value(config, key):
+    """A preference value: config[key], or the schema default (logic/schema.py) when
+    the key is missing or None. Use this instead of config.get(key, <literal>) so a
+    partial config (CLI, API, tests) behaves like the app and defaults live in one
+    place. Mutable defaults are copied."""
+    v = (config or {}).get(key)
+    if v is not None:
+        return v
+    d = schema.get(key).default
+    return json.loads(json.dumps(d)) if isinstance(d, (dict, list)) else d
+
+
+def timeout_seconds(config):
+    """The conversion / tool-call time limit in seconds; 0 = none (Timeout switched off)."""
+    c = config or {}
+    if not value(c, "timeout_enabled"):
+        return 0
+    try:
+        return max(0, int(value(c, "timeout_seconds") or 0))
+    except (TypeError, ValueError):
+        return int(schema.get("timeout_seconds").default)
 
 
 def load_install(folder):
@@ -146,7 +181,8 @@ RENAMED = {
 }
 # Keys that are no longer used anywhere
 REMOVED = {"low_res_size", "thumbnails_per_row", "ayon_play_sound_on_finish", "format",
-           "review_representations"}  # replaced by review_extensions (default .mp4 only)
+           "review_representations",  # replaced by review_extensions (default .mp4 only)
+           "item_info_generic"}       # replaced by the per-category item info templates
 
 KEY_SECTION = {k: sec for sec, keys in PREFERENCES.items() for k in keys}
 
@@ -160,6 +196,7 @@ def defaults():
     for keys in PREFERENCES.values():
         out.update(json.loads(json.dumps(keys)))   # deep copy
     out.update(json.loads(json.dumps(SESSION)))
+    out.update({k: [] for k in RUNTIME_KEYS})
     return out
 
 
@@ -200,7 +237,8 @@ def sectioned_preferences(flat):
     # keep unknown keys (e.g. added by a newer version) instead of dropping them
     other = {k: v for k, v in flat.items()
              if k not in KEY_SECTION and k not in SESSION and k not in INSTALL_KEYS
-             and k not in RENAMED and k not in REMOVED and not k.startswith("_")}
+             and k not in RENAMED and k not in REMOVED and k not in RUNTIME_KEYS
+             and not k.startswith("_")}
     if other:
         out["Other"] = other
     return out
@@ -214,16 +252,16 @@ def preferences_only(flat):
     """Flat dict of preference values (what a preset contains)."""
     return {k: v for k, v in flat.items()
             if k not in SESSION and k not in INSTALL_KEYS and k not in RENAMED
-            and k not in REMOVED and not k.startswith("_")}
+            and k not in REMOVED and k not in RUNTIME_KEYS and not k.startswith("_")}
 
 
 def with_aliases(flat):
     """Older code still reads these names; keep them in sync in memory only."""
-    proj = flat.get("ayon_project", "")
+    proj = value(flat, "ayon_project")
     flat["ayon_project_name"] = proj
     flat["last_ayon_project"] = proj
-    flat["high_res_size"] = flat.get("thumb_size", 512)
-    flat["thumbnail_size"] = flat.get("default_thumb_size", 150)
+    flat["high_res_size"] = value(flat, "thumb_size")
+    flat["thumbnail_size"] = value(flat, "default_thumb_size")
     return flat
 
 

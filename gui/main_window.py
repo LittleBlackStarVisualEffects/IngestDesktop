@@ -53,6 +53,8 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.resize(1200, 800)
         self.setAcceptDrops(True)
 
+        # the environment IngestDesktop was started with (before AYON writes its key there)
+        from logic import credentials as _cred  # noqa: F401
         # Load Config and Secrets
         self.secrets = self.load_secrets()
         from logic import repl as _repl
@@ -112,6 +114,10 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.console_handler = ConsoleLogHandler(self.log_signal)
         self.console_handler.setFormatter(logging.Formatter('%(name)s: %(message)s'))
         logging.getLogger().addHandler(self.console_handler)
+        # no Windows beep when a click hits a window blocked by a dialog (Sounds off)
+        from gui.notify import install_modal_click_silencer
+        self._click_silencer = install_modal_click_silencer(
+            QApplication.instance(), lambda: getattr(self, "config", {}))
         logging.getLogger().setLevel(logging.INFO)
 
         self._is_maximized = False
@@ -242,6 +248,7 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.filter_panel.set_review_requested.connect(lambda m, r: self._on_pair_requested([(m, r)]))
         self.filter_panel.set_thumbnail_requested.connect(self._on_set_thumbnail_requested)
         self.filter_panel.get_config = lambda: self.config
+        self.filter_panel.reset_pairing_requested.connect(self._on_reset_pairing_requested)
         # Conversion Queue button colour follows the items' conversion states
         for sig in (self.model.dataChanged, self.model.layoutChanged, self.model.rowsInserted,
                     self.model.rowsRemoved, self.model.modelReset):

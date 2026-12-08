@@ -18,7 +18,7 @@ class TestSchema(unittest.TestCase):
     def test_defaults_come_from_schema(self):
         self.assertEqual(settings.PREFERENCES, schema.preferences_by_section())
         for key, value in settings.defaults().items():
-            if key in settings.SESSION:
+            if key in settings.SESSION or key in settings.RUNTIME_KEYS:
                 continue
             self.assertEqual(value, schema.get(key).default, key)
 

@@ -8,6 +8,7 @@ dependencies = [
     "ayon-python-api>=1.2.16",
     "pyside6>=6.10.3",
     "pyyaml>=6.0.1",
+    "keyring>=24",
 ]
 
 [dependency-groups]

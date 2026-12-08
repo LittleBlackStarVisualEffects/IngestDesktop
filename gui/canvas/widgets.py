@@ -637,63 +637,103 @@ class DrawToolbar(QFrame):
 
 
 class SequenceRenameDialog(QDialog):
+    """F2 with several items: numbered labels and/or Variant User values, in the items'
+    on-canvas order (top to bottom, then left to right). Two sections, each can be switched
+    off with its checkbox: Sequence Label Rename (on) and Sequence Variant Rename (off)."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Sequence Rename")
-        self.setMinimumWidth(300)
-        
+        self.setMinimumWidth(320)
         layout = QVBoxLayout(self)
-        form = QFormLayout()
-        
-        self.prefix = QLineEdit("img")
-        
-        self.chk_add_counter = QCheckBox("Add Counter")
-        self.chk_add_counter.setChecked(True)
-        self.chk_add_counter.toggled.connect(self._on_toggle_counter)
-        
-        self.counter_start = QSpinBox()
-        self.counter_start.setRange(0, 999999)
-        self.counter_start.setValue(1)
-        
-        self.counter_zeroes = QSpinBox()
-        self.counter_zeroes.setRange(1, 10)
-        self.counter_zeroes.setValue(3)
-        
-        self.suffix = QLineEdit("")
-        
-        form.addRow("Prefix:", self.prefix)
-        form.addRow("", self.chk_add_counter)
-        form.addRow("Counter Start:", self.counter_start)
-        form.addRow("Counter Zeroes:", self.counter_zeroes)
-        form.addRow("Suffix:", self.suffix)
-        
-        layout.addLayout(form)
-        
+
+        # Sequence Label Rename (the original options; attribute names kept)
+        (self.grp_label, self.prefix, self.chk_add_counter, self.counter_start,
+         self.counter_zeroes, self.suffix) = self._section(
+            layout, "Sequence Label Rename", True, "img", 1, 3)
+        # Sequence Variant Rename -> the items' Variant User
+        (self.grp_variant, self.v_prefix, self.v_chk_add_counter, self.v_counter_start,
+         self.v_counter_zeroes, self.v_suffix) = self._section(
+            layout, "Sequence Variant Rename", False, "Main", 1, 2)
+        self.grp_label.setToolTip("Rename the labels of the selected items.")
+        self.grp_variant.setToolTip("Set the Variant User of the selected items "
+                                    "(e.g. Main01, Main02...).")
+
         btns = QHBoxLayout()
         self.btn_ok = QPushButton("Rename")
         self.btn_ok.setObjectName("IngestButton")
         self.btn_ok.setMinimumHeight(40)
         self.btn_ok.clicked.connect(self.accept)
-        
+
         self.btn_cancel = QPushButton("Cancel")
         self.btn_cancel.setMinimumHeight(40)
         self.btn_cancel.clicked.connect(self.reject)
-        
+
         btns.addWidget(self.btn_ok)
         btns.addWidget(self.btn_cancel)
         layout.addLayout(btns)
+        for g in (self.grp_label, self.grp_variant):
+            g.toggled.connect(self._update_ok)
+        self._update_ok()
 
-    def _on_toggle_counter(self, checked):
-        self.counter_start.setEnabled(checked)
-        self.counter_zeroes.setEnabled(checked)
+    def _section(self, layout, title, on, prefix, start, zeroes):
+        """A checkable group: Prefix, Add Counter, Counter Start, Counter Zeroes, Suffix."""
+        from PySide6.QtWidgets import QGroupBox
+        grp = QGroupBox(title)
+        grp.setCheckable(True)
+        grp.setChecked(on)
+        form = QFormLayout(grp)
+        ed_prefix = QLineEdit(prefix)
+        chk = QCheckBox("Add Counter")
+        chk.setChecked(True)
+        sp_start = QSpinBox()
+        sp_start.setRange(0, 999999)
+        sp_start.setValue(start)
+        sp_zeroes = QSpinBox()
+        sp_zeroes.setRange(1, 10)
+        sp_zeroes.setValue(zeroes)
+        ed_suffix = QLineEdit("")
+        chk.toggled.connect(sp_start.setEnabled)
+        chk.toggled.connect(sp_zeroes.setEnabled)
+        form.addRow("Prefix:", ed_prefix)
+        form.addRow("", chk)
+        form.addRow("Counter Start:", sp_start)
+        form.addRow("Counter Zeroes:", sp_zeroes)
+        form.addRow("Suffix:", ed_suffix)
+        layout.addWidget(grp)
+        return grp, ed_prefix, chk, sp_start, sp_zeroes, ed_suffix
+
+    def _update_ok(self, *_):
+        self.btn_ok.setEnabled(self.grp_label.isChecked() or self.grp_variant.isChecked())
+
+    def _on_toggle_counter(self, checked):  # kept for callers of the old dialog
+        self.chk_add_counter.setChecked(checked)
+
+    @staticmethod
+    def make_text(vals, i):
+        """The i-th (0-based) text of a section's values."""
+        if vals.get("add_counter", True):
+            return f"{vals['prefix']}{vals['start'] + i:0{vals['zeroes']}d}{vals['suffix']}"
+        return f"{vals['prefix']}{vals['suffix']}"
 
     def get_values(self):
+        """Label section at the top level (as before) + "label_on", and "variant": the
+        variant section's values with "on"."""
         return {
+            "label_on": self.grp_label.isChecked(),
             "prefix": self.prefix.text().strip(),
             "start": self.counter_start.value(),
             "zeroes": self.counter_zeroes.value(),
             "suffix": self.suffix.text().strip(),
-            "add_counter": self.chk_add_counter.isChecked()
+            "add_counter": self.chk_add_counter.isChecked(),
+            "variant": {
+                "on": self.grp_variant.isChecked(),
+                "prefix": self.v_prefix.text().strip(),
+                "start": self.v_counter_start.value(),
+                "zeroes": self.v_counter_zeroes.value(),
+                "suffix": self.v_suffix.text().strip(),
+                "add_counter": self.v_chk_add_counter.isChecked(),
+            },
         }
 
 

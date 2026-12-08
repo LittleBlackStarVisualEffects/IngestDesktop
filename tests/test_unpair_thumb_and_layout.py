@@ -95,6 +95,8 @@ class TestScanRemembersThumbUnpair(unittest.TestCase):
             from core.session import Session
             from logic import settings
             config = settings.defaults()
+            config["pair_name_mode"] = "same"
+            config["pair_thumb_folder"] = "_thumb"   # "plate_thumbnail.jpg" counts as in the thumbs folder
             config.update(cfg)
             items = Session(config=config, install={}).scan(d, metadata=False)
             return {os.path.basename(i.file_path): i for i in items}

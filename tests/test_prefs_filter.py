@@ -27,7 +27,7 @@ def _row_visible(dlg, widget):
 class TestPrefsFilter(unittest.TestCase):
     def setUp(self):
         cfg = settings.defaults()
-        cfg["version_collision"] = "lowest"      # changed from default
+        cfg["version_collision"] = "fail"        # changed from default
         self.dlg = PreferencesDialog(cfg, {})
         self.f = self.dlg.prefs_filter
 

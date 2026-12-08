@@ -1,4 +1,5 @@
 import os
+from logic.settings import value
 from PySide6.QtCore import QAbstractTableModel, Qt, QModelIndex
 
 class CSVPreviewModel(QAbstractTableModel):
@@ -22,7 +23,7 @@ class CSVPreviewModel(QAbstractTableModel):
         self.config = config
         from logic.csv_export import parse_columns
         self.beginResetModel()
-        self.column_defs = parse_columns(self.config.get("csv_columns", ""))
+        self.column_defs = parse_columns(value(self.config, "csv_columns"))
         
         self.tagged_items = self._rows()
         self.is_review_row = [False] * len(self.tagged_items)
@@ -83,9 +84,16 @@ class CSVPreviewModel(QAbstractTableModel):
             if col == 0 and (is_colliding or is_duplicate) and not is_review:
                 from PySide6.QtGui import QColor
                 return QColor("#ff8c00")
-            if getattr(item, "group_error", False):
+            from logic.image_model import CHECK_ERROR_BG, CHECK_WARNING_BG
+            if getattr(item, "check_errors", None):
+                from PySide6.QtGui import QColor
+                return QColor(CHECK_ERROR_BG)
+            if getattr(item, "group_error", False) or getattr(item, "group_blocked", ""):
                 from PySide6.QtGui import QColor
                 return QColor("#3e1f1f")
+            if getattr(item, "check_warnings", None):
+                from PySide6.QtGui import QColor
+                return QColor(CHECK_WARNING_BG)
             if getattr(self.source_model, "show_grouped", False):
                 g_idx = getattr(item, "group_index", 0)
                 if not hasattr(self, "GROUP_DIM_COLORS"):
@@ -101,6 +109,10 @@ class CSVPreviewModel(QAbstractTableModel):
                 return self.GROUP_DIM_COLORS[g_idx % len(self.GROUP_DIM_COLORS)]
             return None
 
+        if role == Qt.ToolTipRole and not is_review:
+            from logic.image_model import check_messages
+            return check_messages(item) or None
+
         if role == Qt.DecorationRole:
             if col == 1:
                 return item.thumbnail  # always the item's own
@@ -113,6 +125,8 @@ class CSVPreviewModel(QAbstractTableModel):
                 msgs = []
                 if is_colliding: msgs.append("version_collision")
                 if is_duplicate: msgs.append("duplicate")
+                if getattr(item, "check_errors", None): msgs.append("error")
+                elif getattr(item, "check_warnings", None): msgs.append("warning")
                 return " & ".join(msgs)
             
             if col == 1:

@@ -96,6 +96,28 @@ class GroupWidget(QFrame):
         self.inherit_columns = QLineEdit()
         self.add_to_grid(5, 0, "Inherit Columns:", self.inherit_columns, span=2)
 
+        # Row 6: AYON publish - hold back the whole group when a repre has check errors
+        from logic.grouping_engine import GROUP_BLOCK_KEYS
+        tips = {"Always": "Always Repres and Always/Convert Repres",
+                "Optional": "Optional Repres", "Review": "Review Repre (and the group's review movies)"}
+        self.block_checks = {}
+        block_row = QHBoxLayout()
+        for key, kind in GROUP_BLOCK_KEYS:
+            cb = QCheckBox(f"{kind} repres with error")
+            cb.setChecked(True)
+            cb.setToolTip(f"Do not publish any item of this group when an item of the {tips[kind]} "
+                          "has failed Error checks (preset checks, red rows).")
+            self.block_checks[key] = cb
+            block_row.addWidget(cb)
+        block_row.addStretch()
+        lbl = QLabel("Do not publish group if:")
+        lbl.setFixedWidth(160)
+        self.grid_layout.addWidget(lbl, 6, 0)
+        holder = QWidget()
+        holder.setLayout(block_row)
+        block_row.setContentsMargins(0, 0, 0, 0)
+        self.grid_layout.addWidget(holder, 6, 1, 1, 3)
+
         self.main_layout.addWidget(self.content_widget)
 
         self.set_defaults(data)
@@ -146,6 +168,8 @@ class GroupWidget(QFrame):
             self.review_repre.setText(data.get("review_repre", ""))
             self.thumb_source_repre.setText(data.get("thumb_source_repre", ""))
             self.inherit_columns.setText(data.get("inherit_columns", ""))
+            for key, cb in self.block_checks.items():
+                cb.setChecked(bool(data.get(key, True)))
             self._update_title(self.name.text())
         else:
             self.name.setText("Group 1")
@@ -164,5 +188,6 @@ class GroupWidget(QFrame):
             "inheritance_repre_priority": self.inheritance_priority.text().strip(),
             "review_repre": self.review_repre.text().strip(),
             "thumb_source_repre": self.thumb_source_repre.text().strip(),
-            "inherit_columns": self.inherit_columns.text().strip()
+            "inherit_columns": self.inherit_columns.text().strip(),
+            **{key: cb.isChecked() for key, cb in self.block_checks.items()},
         }

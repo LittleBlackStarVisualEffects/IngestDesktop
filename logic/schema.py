@@ -66,7 +66,7 @@ SCHEMA = [
     Pref('timezone_offset_b', 'General', 'text', '+00:00',
          label='Timezone Offset B', help="The client's UTC offset (e.g. -08:00), shown in the Ingest Report.", level='advanced', widget='timezone_offset_b'),
     Pref('play_sounds', 'General', 'bool', False,
-         label='Sounds', help='Play a system sound when confirmation dialogs appear (settings saved, preset saved, export, ingest finished).', level='basic', widget='play_sounds'),
+         label='Sounds', help='Play a system sound when confirmation dialogs appear (settings saved, preset saved, export, ingest finished). Off also silences the Windows beep when you click outside an open dialog.', level='basic', widget='play_sounds'),
     # ------------------------------------------------------------------ AYON
     Pref('ayon_project', 'AYON', 'text', '',
          label='AYON Project', help='Default AYON project.', level='basic', widget='ayon_project_name'),
@@ -84,6 +84,10 @@ SCHEMA = [
          label='CSV Preset', help='Name of the CSV ingest preset in the AYON project settings.', level='studio', widget='csv_preset'),
     Pref('ayon_ignore_validators', 'AYON', 'bool', True,
          label='Ignore Validators', help='Publish even when Traypublisher validators (e.g. frame range) complain.', level='studio', widget='ignore_validators'),
+    Pref('publish_skip_check_errors', 'AYON', 'bool', True,
+         label='Do not publish rows with error', help="Items whose preset checks failed with Error (red rows) are left out of the publish and the exported CSV. Off: they are published anyway (the log still lists the errors).", level='basic', widget='publish_skip_check_errors'),
+    Pref('publish_skip_check_warnings', 'AYON', 'bool', False,
+         label='Do not publish rows with warning', help="Items whose preset checks failed with Warning (orange rows) are left out of the publish and the exported CSV too.", level='basic', widget='publish_skip_check_warnings'),
     Pref('ayon_ingest_check', 'AYON', 'bool', True,
          label='Ingest Check', help='After publishing, check in AYON that the versions really exist; items get a green (ok) or red (failed) mark.', level='basic', widget='ingest_check'),
     Pref('get_ayon_thumbnails', 'AYON', 'bool', True,
@@ -233,8 +237,12 @@ SCHEMA = [
          label='Videos: Thumbnail Command', help='Command that creates the thumbnail of a video. ' + TOKENS_HINT, level='studio', widget='cmd_videos'),
     Pref('cmd_sequences', 'Conversions', 'template_multiline', DEFAULT_CMD_SEQUENCES,
          label='Sequences: Thumbnail Command', help='Command that creates the thumbnail of a sequence. ' + TOKENS_HINT, level='studio', widget='cmd_sequences'),
-    Pref('timeout_seconds', 'Conversions', 'int', 6,
-         label='Timeout seconds', help='A conversion that runs longer than this is cancelled. 0 = no limit.', range=(0, 3600), level='studio', widget='timeout_seconds'),
+    Pref('rescan_after_conversions', 'Conversions', 'bool', True,
+         label='Rescan after conversions', help='When the Conversion Queue has made new reviews, rescan the source folder (as Rescan does), so the new review movies are paired with their footage and shown.', level='advanced', widget='rescan_after_conversions'),
+    Pref('timeout_enabled', 'Conversions', 'bool', True,
+         label='Timeout', help='Cancel a conversion (and a metadata read) that runs longer than Timeout seconds. Off: no limit.', level='studio', widget='timeout_enabled'),
+    Pref('timeout_seconds', 'Conversions', 'int', 300,
+         label='Timeout seconds', help='With Timeout on: a conversion that runs longer than this is cancelled. 0 = no limit.', range=(0, 3600), level='studio', widget='timeout_seconds'),
     # ------------------------------------------------------------------ Pairing
     Pref('pair_existing_media', 'Pairing', 'bool', True,
          label='Pair existing thumbnails and reviews by name', help="Same name in the same folder -> pair.\nSame name in another folder -> pair only if its path contains the folder text below.\nPaired thumbnails are not listed as separate items. Paired reviews take the AYON path,\nvariant(s), version(s), last version and comment from their main file. Needs a rescan after changing.", level='basic', widget='pair_existing_media'),
@@ -262,8 +270,8 @@ SCHEMA = [
          label='Default Text Size', help='Label font size in the main view after a scan.', range=(4, 64), level='basic', widget='default_text_size'),
     Pref('default_thumb_size', 'GUI', 'int', 150,
          label='Default Thumbnail Size', help='Thumbnail size in the main view after a scan.', range=(20, 20000), level='basic', widget='default_thumb_size'),
-    Pref('label_allowed_chars', 'GUI', 'regex', '^[a-zA-Z0-9_\\-\\.\\s]*$',
-         label='Allowed Label Characters', help="Regex a label must match, e.g. ^[a-zA-Z0-9_\\-\\.\\s]*$. Checked when you finish typing a label or run a label command; a label that doesn't match is not used and the log says why. Empty = no check. Turns red when it is not a valid regex.", level='studio', widget='label_regex'),
+    Pref('label_allowed_chars', 'GUI', 'regex', '^[a-zA-Z_0-9-]+$',
+         label='Allowed Label Characters', help="Regex a label must match, e.g. ^[a-zA-Z_0-9-]+$. Checked when you finish typing a label or run a label command; a label that doesn't match is not used and the log says why. Empty = no check. Turns red when it is not a valid regex.", level='studio', widget='label_regex'),
     Pref('disable_inline_video', 'GUI', 'bool', False,
          label='Inline Video Player', help='Never play videos inside the app; always open them in the system player.', level='basic', widget='disable_inline_video'),
     Pref('edge_swipe_panels', 'GUI', 'bool', False,
@@ -365,6 +373,11 @@ SCHEMA = [
 
 
 _BY_KEY = {p.key: p for p in SCHEMA}
+
+# Studio defaults replace the built-in ones above (logic/studio_defaults.py)
+from logic.studio_defaults import STUDIO_DEFAULTS  # noqa: E402
+for _k, _v in STUDIO_DEFAULTS.items():
+    _BY_KEY[_k].default = _v
 
 
 def get(key):

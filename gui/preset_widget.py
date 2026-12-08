@@ -236,6 +236,16 @@ class PresetWidget(QFrame):
         self.thumb_use_super_preset.toggled.connect(self._sync_thumb_super_preset)
         self.convert_thumb_override.toggled.connect(self._sync_thumb_super_preset)
 
+        # Row 14-15: Checks (logic/checks.py) - flag items that break a spec, or decide
+        # more precisely which files get this preset
+        line3 = QFrame()
+        line3.setFrameShape(QFrame.HLine)
+        line3.setFrameShadow(QFrame.Sunken)
+        self.grid_layout.addWidget(line3, 14, 0, 1, 6)
+        from gui.checks_widget import ChecksEditor
+        self.checks_editor = ChecksEditor()
+        self.add_to_grid(15, 0, "Checks:", self.checks_editor, span=3)
+
         self.main_layout.addWidget(self.content_widget)
         self.content_widget.hide()
 
@@ -404,6 +414,7 @@ class PresetWidget(QFrame):
             self.review_colorspace.setText(data.get("Review Colorspace", "Output - sRGB"))
             self.review_rep_tags.setText(data.get("Review Tags", "passing;ftrackreview;webreview"))
             self.btn_toggle.setChecked(bool(data.get("Enabled", True)))
+            self.checks_editor.set_data(data.get("Checks") or [])
             
             self._update_title(self.name.text())
             return
@@ -514,4 +525,5 @@ class PresetWidget(QFrame):
             "Review Colorspace": self.review_colorspace.text(),
             "Review Tags": self.review_rep_tags.text(),
             "Enabled": self.btn_toggle.isChecked(),
+            "Checks": self.checks_editor.get_data(),
         }

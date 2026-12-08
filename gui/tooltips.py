@@ -167,8 +167,13 @@ TIPS = {
         "counter_start": "Number of the first item.",
         "counter_zeroes": "Digits of the counter, padded with zeroes (3 -> 001, 002...).",
         "suffix": "Text at the end of every new label.",
-        "btn_ok": "Rename the labels of the selected items (in their current order). "
-                  "Files on disk are not renamed.",
+        "v_prefix": "Text at the start of every new Variant User.",
+        "v_chk_add_counter": "Add a running number after the prefix (Main01, Main02...).",
+        "v_counter_start": "Number of the first item.",
+        "v_counter_zeroes": "Digits of the counter, padded with zeroes (2 -> 01, 02...).",
+        "v_suffix": "Text at the end of every new Variant User.",
+        "btn_ok": "Rename the selected items (in their current order): the labels and/or the "
+                  "Variant User, as switched on above. Files on disk are not renamed.",
         "btn_cancel": "Close without renaming.",
     },
     "RenameDialog": {
@@ -223,7 +228,7 @@ TIPS = {
         "btn_files_only": "On: list files. Off: list the canvas backdrops and notes instead "
                           "(right-click them to edit or delete).",
         "btn_flat": "One flat list of all files instead of the folder tree.",
-        "btn_unfold": "Expand every folder in the tree.",
+        "btn_unfold": "Keep every folder in the tree unfolded, also when new files appear (rescan, conversions). Off folds the tree.",
         "btn_v_stack": "Collapse versions of the same file: only the highest version is shown "
                        "(right-click to pick another).",
         "btn_sequences": "Show image sequences as one entry instead of one entry per frame.",

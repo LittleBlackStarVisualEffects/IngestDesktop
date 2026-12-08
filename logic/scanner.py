@@ -1,4 +1,5 @@
 import os
+from logic.settings import value
 import time
 import threading
 import traceback
@@ -128,17 +129,17 @@ class ThumbnailConversionWorker(QThread):
 
             # the review's vfx-transcode super-preset makes the thumbnail too (preset > Use Super-preset)
             from logic.vfx_transcode import preset_thumbnail_command
-            cmd_template = preset_thumbnail_command(p_data, self.config.get("thumb_format", ".jpg"))
+            cmd_template = preset_thumbnail_command(p_data, value(self.config, "thumb_format"))
             if not cmd_template and p_data.get("Convert Thumbnail Override", False):
                 cmd_template = p_data.get("Convert Thumbnail Command", "")
             
             if not cmd_template:
                 if item.category == "Still":
-                    cmd_template = self.config.get("cmd_stills", "")
+                    cmd_template = value(self.config, "cmd_stills")
                 elif item.category == "Video":
-                    cmd_template = self.config.get("cmd_videos", "")
+                    cmd_template = value(self.config, "cmd_videos")
                 else:
-                    cmd_template = self.config.get("cmd_sequences", "")
+                    cmd_template = value(self.config, "cmd_sequences")
                 
             if not cmd_template:
                 print(f"Skipping conversion for {item.file_path}: no command template found (preset or general)")
@@ -149,7 +150,7 @@ class ThumbnailConversionWorker(QThread):
                 # An existing thumbnail was paired during the scan: use it, don't regenerate
                 item.conversion_thumb_path = paired
                 from utils import generate_thumbnail_image
-                qimage = generate_thumbnail_image(paired, self.config.get("default_thumb_size", 150))
+                qimage = generate_thumbnail_image(paired, value(self.config, "default_thumb_size"))
                 if qimage:
                     item.thumbnail_image = qimage
                 self.item_updated.emit(item)
@@ -164,14 +165,14 @@ class ThumbnailConversionWorker(QThread):
                     continue
                     
                 # Skip existing if enabled (and not forced)
-                if not self.force and self.config.get("skip_existing_thumbs", True) and \
+                if not self.force and value(self.config, "skip_existing_thumbs") and \
                    os.path.exists(target_path) and os.path.getsize(target_path) > 0:
                     print(f"Skipping thumbnail conversion: {target_path} already exists")
                     item.conversion_thumb_path = target_path
                     
                     # Load the QImage on background thread to prevent UI freeze!
                     from utils import generate_thumbnail_image
-                    qimage = generate_thumbnail_image(target_path, self.config.get("default_thumb_size", 150))
+                    qimage = generate_thumbnail_image(target_path, value(self.config, "default_thumb_size"))
                     if qimage:
                         item.thumbnail_image = qimage
                         
@@ -230,7 +231,7 @@ class ThumbnailConversionWorker(QThread):
                     
                     # Load the QImage on background thread to prevent UI freeze!
                     from utils import generate_thumbnail_image
-                    qimage = generate_thumbnail_image(target_path, self.config.get("default_thumb_size", 150))
+                    qimage = generate_thumbnail_image(target_path, value(self.config, "default_thumb_size"))
                     if qimage:
                         item.thumbnail_image = qimage
                         
@@ -330,7 +331,8 @@ class ReviewConversionWorker(QThread):
                 # the output goes to the preset's review location, even when the item already
                 # has a review (paired by name / its group's movie): {prefs_review_path} in the
                 # command means the conversion target here (logic/item_context.py)
-                cmd = self.model.expand_tokens(review_cmd_template(cmd_template), item)
+                cmd = self.model.expand_tokens(review_cmd_template(
+                    cmd_template, item.preset_data, value(self.config, "thumb_format")), item)
                 target_path = self.model.expand_tokens("{review_target_path}", item)
                 
                 if not cmd or not target_path:
@@ -342,7 +344,7 @@ class ReviewConversionWorker(QThread):
                     continue
                     
                 # Skip existing if enabled (and not forced)
-                if not self.force_overwrite and self.config.get("skip_existing_reviews", True) and \
+                if not self.force_overwrite and value(self.config, "skip_existing_reviews") and \
                    os.path.exists(target_path) and os.path.getsize(target_path) > 0:
                     print(f"Skipping review conversion: {target_path} already exists")
                     item.review_status = "done"

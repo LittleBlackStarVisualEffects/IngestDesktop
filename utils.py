@@ -150,29 +150,40 @@ def get_sequence_counter(filename):
         return match.group(1)
     return ""
 
-def evaluate_preset(file_path, presets, p_type, label=None):
-    """Evaluate which preset name matches the given file path."""
-    p_list = presets.get(p_type, [])
-    for p in p_list:
+def _preset_filter_matches(p, file_path, label=None):
+    f_by = p.get("Filter By", "Extension").lower()
+    f_str = p.get("Filter", "").lower()
+    if not f_str:
+        return False
+    if f_by == "extension":
+        ext = os.path.splitext(file_path)[1].lower().lstrip(".")
+        return fnmatch.fnmatch(ext, f_str)
+    if f_by == "name":  # name excluding extension
+        name = os.path.splitext(os.path.basename(file_path))[0].lower()
+        return fnmatch.fnmatch(name, f_str)
+    if f_by == "path":  # path excluding file name, forward slashes
+        path_dir = os.path.dirname(file_path).replace("\\", "/").lower()
+        return fnmatch.fnmatch(path_dir, f_str)
+    if f_by == "label" and label:
+        return fnmatch.fnmatch(label.lower(), f_str)
+    return False
+
+
+def evaluate_preset(file_path, presets, p_type, label=None, expand=None):
+    """The first enabled preset of the category whose filter matches the file.
+    expand: expand(template) for the item - then the preset's "Required for preset" /
+    "Remove from preset" checks are applied too (logic/checks.py) and a preset they
+    reject is skipped."""
+    for p in presets.get(p_type, []) or []:
         if not p.get("Enabled", True):
             continue  # preset switched off in Preferences
-        f_by = p.get("Filter By", "Extension").lower()
-        f_str = p.get("Filter", "").lower()
-        if not f_str: continue
-        
-        if f_by == "extension":
-            ext = os.path.splitext(file_path)[1].lower().lstrip(".")
-            if fnmatch.fnmatch(ext, f_str): return p
-        elif f_by == "name":
-            # name excluding extension
-            name = os.path.splitext(os.path.basename(file_path))[0].lower()
-            if fnmatch.fnmatch(name, f_str): return p
-        elif f_by == "path":
-            # path excluding file name, use forward slashes
-            path_dir = os.path.dirname(file_path).replace("\\", "/").lower()
-            if fnmatch.fnmatch(path_dir, f_str): return p
-        elif f_by == "label" and label:
-            if fnmatch.fnmatch(label.lower(), f_str): return p
+        if not _preset_filter_matches(p, file_path, label):
+            continue
+        if expand is not None and p.get("Checks"):
+            from logic.checks import preset_allowed
+            if not preset_allowed(p, expand)[0]:
+                continue
+        return p
     return None
 
 def calculate_thumbnail_time(nb_frames, framerate, mode="Middle", default_fps=24.0):

@@ -106,6 +106,7 @@ class TestAutoAssignParseModes(unittest.TestCase):
         self.window.config["variant_parse"] = "File Name Only"
         self.window.config["variant_regex"] = r"(.*)"
         self.window.config["variant_repl"] = "BAF"
+        self.window.config["variant_capitalization"] = "Keep Original"
         self.window._parse_item_tags(item)
         self.assertEqual(item.metadata.get("variant_parsed"), "BAF")
         self.assertEqual(item.effective_variant, "BAF")
@@ -130,6 +131,7 @@ class TestAutoAssignParseModes(unittest.TestCase):
         self.window.config["variant_parse"] = "File Name Only"
         self.window.config["variant_regex"] = r"([^_]+)"
         self.window.config["variant_repl"] = "OLD_VARIANT"
+        self.window.config["variant_capitalization"] = "Keep Original"
         self.window.config["product_name"] = "{variant}"
         
         import json

@@ -51,3 +51,30 @@ class TestWidget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReviewRunThumbnail(unittest.TestCase):
+    """A super-preset with a Thumbnail area carries a bare -ot: in the review run the thumbnail
+    would land next to the review movie. With Use Super-preset on it goes to the Preferences path."""
+
+    def _ctx(self):
+        from logic.item_context import ItemContext
+        ctx = ItemContext()
+        ctx.source_folder = "D:/shots"
+        return ctx
+
+    def test_review_run_thumbnail_goes_to_thumb_path(self):
+        from logic.items import ImageItem
+        from logic.item_context import review_cmd_template
+        it = ImageItem("D:/shots/sh010/plate.1001.exr", "plate", category="Image Sequence",
+                       camel_case=False, is_sequence=True)
+        it.metadata["paired_thumbnail"] = __file__  # an existing paired file: never overwritten
+        p = {"Thumbnail Use Super Preset": True, "Convert Review Command": vt.review_command("CGreview")}
+        ctx = self._ctx()
+        cmd = ctx.expand_tokens(review_cmd_template(p["Convert Review Command"], p), it)
+        target = ctx.expand_tokens("{thumb_target_path}", it)
+        self.assertTrue(target.endswith("/_thumbs/plate_thumbnail.jpg"))
+        self.assertTrue(cmd.rstrip().endswith(f'-ot "{target}" -thumbnail_format jpg'))  # last -ot wins
+        # Use Super-preset off: the review command is left as it is
+        p["Thumbnail Use Super Preset"] = False
+        self.assertNotIn("-ot", review_cmd_template(p["Convert Review Command"], p))

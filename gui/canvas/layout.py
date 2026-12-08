@@ -24,6 +24,9 @@ from gui.canvas.scene_items import NoteTextItem, TextNoteItem, BackdropItem
 from gui.canvas.drawing import draw_arrow, get_non_transparent_rect, DrawingCanvasItem, DrawItem
 
 
+
+FOLLOW_GAP = 80  # Arrange > Paired Follow: space between a main item and its review(s) below
+
 class CanvasLayoutMixin:
     def _get_item_key(self, item_data):
         if not item_data:
@@ -172,6 +175,32 @@ class CanvasLayoutMixin:
                     thumb.cached_label = ""
                     thumb.update_tooltip(self.tooltip_templates, self.model)
                     thumb.update()
+                    self._refollow_reviews(thumb)
+
+    def _refollow_reviews(self, main_t):
+        """Paired reviews placed below a main item (Arrange > Paired Follow) move with its
+        real height once it is known (e.g. the thumbnail of an EXR sequence without size
+        metadata arrives after the arrange). Reviews moved by hand since stay put."""
+        marks = getattr(self, "_follow_marks", None) or {}
+        placed = marks.get(main_t)
+        if not placed:
+            return
+        y = main_t.pos().y() + main_t.boundingRect().height() + FOLLOW_GAP
+        new = []
+        for r, x, old_y in placed:
+            if r.scene() is None:
+                continue
+            if abs(r.pos().x() - x) > 0.5 or abs(r.pos().y() - old_y) > 0.5:
+                continue  # moved by hand: leave it, and stop following it
+            if abs(y - old_y) > 0.5:
+                r.setPos(x, y)
+                r.data.position = (x, y)
+                key = self._get_item_key(r.data)
+                if key:
+                    self.item_positions[key] = (x, y)
+            new.append((r, x, y))
+            y += r.boundingRect().height() + FOLLOW_GAP
+        marks[main_t] = new
 
     def rearrange_items(self, age_filter=None, search_text=None, ignore_text=None, force=False):
         if not self.item_to_thumb or not self.model: return
@@ -251,15 +280,9 @@ class CanvasLayoutMixin:
         total_h = 0.0
         count = 0
         for item in visible_items:
-            w = item.data.metadata.get("width", None)
-            h = item.data.metadata.get("height", None)
-            try:
-                fw = float(w) if w is not None else 1.0
-                fh = float(h) if h is not None else 1.0
-                aspect = fw / fh if fh > 0 else 1.0
-            except (ValueError, TypeError):
-                aspect = 1.0
-                
+            aspect = item._get_aspect_ratio() if hasattr(item, "_get_aspect_ratio") else 1.0
+            aspect = aspect if aspect and aspect > 0 else 1.0
+
             item_size = getattr(item, "size", self.slider_thumb_size.value())
             total_h += item_size / aspect
             count += 1
@@ -948,15 +971,22 @@ class CanvasLayoutMixin:
             t_size = getattr(thumb, "size", self.slider_thumb_size.value())
             return t_size + 20 + (info_width(t_size) if show_info else 0)
 
-        follow_gap = 10  # space between a main item and its paired review(s)
+        follow_gap = FOLLOW_GAP  # space between a main item and its paired review(s)
 
         def get_item_h(thumb):
             # a main item's cell also holds its paired reviews below it
             return base_item_h(thumb) + sum(base_item_h(r) + follow_gap for r in followers.get(thumb, []))
 
         def place_followers():
+            marks = getattr(self, "_follow_marks", None)
+            if marks is None:
+                marks = self._follow_marks = {}
             for main_t, revs in followers.items():
                 y = main_t.pos().y() + base_item_h(main_t) + follow_gap
+                # remembered so the reviews can follow when the main item's height is only
+                # known later (its thumbnail arrives after the arrange - _refollow_reviews)
+                marks[main_t] = [(r, main_t.pos().x(), y + sum(base_item_h(q) + follow_gap for q in revs[:i]))
+                                 for i, r in enumerate(revs)]
                 for r in revs:
                     r.setPos(main_t.pos().x(), y)
                     r.data.position = (main_t.pos().x(), y)
@@ -970,14 +1000,10 @@ class CanvasLayoutMixin:
                     y += base_item_h(r) + follow_gap
 
         def base_item_h(thumb):
-            w = thumb.data.metadata.get("width", 1)
-            h = thumb.data.metadata.get("height", 1)
-            try:
-                fw = float(w) if w is not None else 1.0
-                fh = float(h) if h is not None else 1.0
-                aspect = fw / fh if fh > 0 else 1.0
-            except (ValueError, TypeError):
-                aspect = 1.0
+            # the item's own aspect: metadata, or its thumbnail when the metadata has no
+            # size (e.g. 0x0 for an EXR sequence) - the height the item really draws at
+            aspect = thumb._get_aspect_ratio() if hasattr(thumb, "_get_aspect_ratio") else 1.0
+            aspect = aspect if aspect and aspect > 0 else 1.0
             t_size = getattr(thumb, "size", self.slider_thumb_size.value())
             return (t_size / aspect) + 20 + label_area
 

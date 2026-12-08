@@ -17,6 +17,7 @@ class TestSession(unittest.TestCase):
             with open(os.path.join(self.tmp, n), "wb") as f:
                 f.write(b"x")
         cfg = settings.defaults()
+        cfg["folder_regex"] = r"^([^_]*_[^_]*)_.*$"      # generic shot naming, not the studio default
         cfg["extensions"] = {"stills": ".jpg", "sequences": ".exr", "videos": ".mov", "other": ".txt"}
         cfg["product_name"] = "{product_type}{variant}"
         cfg["presets"] = {"sequences": [{"Name": "EXR", "Filter By": "Extension", "Filter": "exr",
