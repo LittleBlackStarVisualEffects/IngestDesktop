@@ -88,6 +88,16 @@ class SettingsMixin:
         self.load_prefs_elapsed = time.perf_counter() - start_time
         return config
 
+    def _warn_preset_problems(self):
+        """Category presets that can't work (Convert Review on, empty Review Cmd): warn once
+        when preferences are loaded (app start, Load Preset)."""
+        from logic.schema import preset_problems
+        problems = preset_problems(self.config.get("presets"))
+        if problems:
+            from gui.prefs_dialog import show_preset_problems
+            show_preset_problems(self, problems, self.config)
+        return problems
+
     # -- pairing decisions (logic/pairing_store.py) ---------------------------------
     def _migrate_pairing_from_session(self, flat_session):
         """Pairing decisions used to be kept in session.json: move them into pairing.json
@@ -165,6 +175,7 @@ class SettingsMixin:
         from logic import schema
         for _key, problem in schema.validate(self.config):
             self.log_message(f"Preferences: {problem}", "warning")
+        self._warn_preset_problems()
         # Apply label regex
         label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z_0-9-]+$")
         # Upgrade old strict regex if found
@@ -290,7 +301,11 @@ class SettingsMixin:
                     # Actually, if the preset changed, we might want to re-convert.
                     # But if it's already "done", we probably shouldn't reset it unless the user explicitly asks.
                     # For now, let's only set to waiting if it was "do not convert" or "failed".
-                    if item.review_status in ["do not convert", "failed"]:
+                    from logic.paths import is_self_review
+                    if is_self_review(item):
+                        item.review_status = "do not convert"   # an mp4 needs no review made
+                        item.review_file_path = ""
+                    elif item.review_status in ["do not convert", "failed"]:
                         item.review_status = "waiting"
                 else:
                     item.review_status = "do not convert"
@@ -813,6 +828,7 @@ class SettingsMixin:
             self._restore_gui_state()
             self.save_config()
             self.log_message(f"Loaded preset '{preset_name}'.", "success")
+            self._warn_preset_problems()
         except Exception as e:
             self.log_message(f"Error loading preset '{preset_name}': {e}", "error")
 

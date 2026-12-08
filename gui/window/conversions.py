@@ -307,7 +307,11 @@ class ConversionMixin:
             selection_model = self.spreadsheet.table.selectionModel()
             selected_items = self._items_for_table_rows(selection_model.selectedRows())
 
+        from logic.paths import is_self_review
+
         def requires_review(item):
+            if is_self_review(item):
+                return False  # an mp4 needs no mp4 made from it
             p_data = item.preset_data or {}
             return item.review_status == "waiting" or p_data.get("Convert Review", True)
 

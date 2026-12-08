@@ -1240,7 +1240,21 @@ class PreferencesDialog(QDialog):
             label.setVisible(is_custom_or_rel)
 
     def _on_apply(self):
-        self.applied.emit(self.get_settings())
+        settings = self.get_settings()
+        self.warn_preset_problems(settings[0])
+        self.applied.emit(settings)
+
+    def accept(self):
+        """Save: warn about presets that can't work (they are saved anyway)."""
+        self.warn_preset_problems(self.get_settings()[0])
+        super().accept()
+
+    def warn_preset_problems(self, config):
+        from logic.schema import preset_problems
+        problems = preset_problems((config or {}).get("presets"))
+        if problems:
+            show_preset_problems(self, problems, self.config)
+        return problems
 
     # -- Accounts: AYON / ftrack sign-in kept in the Windows Credential Manager -------------
     def _build_accounts(self):
@@ -1505,3 +1519,10 @@ class PreferencesDialog(QDialog):
             "ayon_thumbnails_cache": self.ayon_thumbnails_cache.text()
         }
         return new_config, new_secrets
+
+
+def show_preset_problems(parent, problems, config=None):
+    """Warning box listing the category presets that can't work (logic/schema.py)."""
+    from gui.notify import show_warning
+    text = "These category presets can't work as they are:\n\n" + "\n\n".join(f"- {p}" for p in problems)
+    show_warning(parent, "Category presets", text, config)

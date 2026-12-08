@@ -50,6 +50,11 @@ class CanvasVideoMixin:
                 and os.path.exists(own):
             return own
 
+        # A movie already in its review format (an mp4) is its own review: it plays itself
+        from logic.paths import is_self_review
+        if is_self_review(item_data) and os.path.exists(own):
+            return own
+
         # A main file plays its own paired review (logic/pairing.py)
         for review in (getattr(item_data, "paired_reviews", None) or []):
             rp = getattr(review, "file_path", "") or ""
@@ -66,6 +71,8 @@ class CanvasVideoMixin:
         all_items = getattr(self.model, "all_items", getattr(self.model, "items", [])) if hasattr(self, "model") and self.model else []
         if g_key and all_items:
             for other in all_items:
+                if other is item_data:
+                    continue  # never the item itself as its own review
                 if getattr(other, "group_key", None) == g_key:
                     o_fp = getattr(other, "file_path", "")
                     if o_fp and os.path.exists(o_fp) and o_fp.lower().endswith(MEDIA_EXTENSIONS):

@@ -409,11 +409,32 @@ def dialog_tips():
     return {p.widget: p.help for p in SCHEMA if p.widget and p.help}
 
 
+CATEGORY_LABELS = {"stills": "Stills", "sequences": "Sequences", "videos": "Videos", "other": "Other"}
+
+
+def preset_problems(presets):
+    """Category presets that can't work, one sentence each: Convert Review on with an empty
+    Review Cmd (Super-preset "own command") - every review of the preset would fail."""
+    out = []
+    for cat, plist in (presets or {}).items() if isinstance(presets, dict) else ():
+        for p in plist or []:
+            if not isinstance(p, dict) or not p.get("Enabled", True):
+                continue
+            if p.get("Convert Review", True) and not str(p.get("Convert Review Command", "") or "").strip():
+                out.append(f"Category preset '{p.get('Name', '') or '?'}' ({CATEGORY_LABELS.get(cat, cat)}): "
+                           "Convert Review is on but the Review Cmd is empty (Super-preset: own command) - "
+                           "its reviews would fail. Pick a Super-preset, enter a Review Cmd, or turn "
+                           "Convert Review off.")
+    return out
+
+
 def check(key, value):
     """A problem with `value` for `key` as one sentence, or "" when it is fine."""
     p = _BY_KEY.get(key)
     if p is None:
         return ""
+    if key == "presets":
+        return " ".join(preset_problems(value))
     if p.kind == "bool" and not isinstance(value, bool):
         return f"{p.label or key}: expected on/off, got {value!r}"
     if p.kind in ("int", "float"):

@@ -510,6 +510,10 @@ class ScanCore:
         item.rep_tags = matched_p.get("Tags", "passing") if matched_p else "passing"
 
     def _set_review_status(self, item, matched_p):
+        if item_paths.is_self_review(item):   # an mp4 needs no mp4 made from it
+            item.review_file_path = ""
+            item.review_status = "do not convert"
+            return
         if matched_p and matched_p.get("Convert Review", True):
             rev = item_paths.find_existing_review(item.file_path, item.is_sequence, self.directory, matched_p)
             if rev:

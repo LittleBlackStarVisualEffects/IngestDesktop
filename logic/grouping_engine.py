@@ -307,9 +307,30 @@ def pair_group_reviews(group_items, config=None):
             nv.review_file_path = video_path
             nv.review_status = "done"
 
+        from logic.paths import is_self_review
+        if not non_video_items:
+            # only movies in the group: they are footage, never their own review. An mp4
+            # (already in its review format) needs nothing; another movie may use the
+            # group's mp4 as its review.
+            self_reviews = [v for v in video_items if is_self_review(v)]
+            for v in video_items:
+                own = (v.file_path or "").replace("\\", "/")
+                if getattr(v, "pair_main", None) is not None:
+                    v.review_file_path, v.review_status = own, "done"
+                elif v in self_reviews:
+                    v.review_file_path, v.review_status = "", "do not convert"
+                else:
+                    other = next((o for o in self_reviews if o is not v), None)
+                    if other is not None:
+                        v.review_file_path = (other.file_path or "").replace("\\", "/")
+                        v.review_status = "done"
+                    elif (getattr(v, "review_file_path", "") or "").replace("\\", "/") == own:
+                        v.review_file_path = ""
+            return
         for v in video_items:
+            own = (v.file_path or "").replace("\\", "/")
             # a review paired by name keeps playing / publishing its own movie
-            v.review_file_path = (v.file_path or "").replace("\\", "/") if getattr(v, "pair_main", None) is not None else video_path
+            v.review_file_path = own if getattr(v, "pair_main", None) is not None else video_path
             v.review_status = "done"
             v_repre = repre_of(v)
             # whether it is a review is decided by flag_reviews (needs footage in the group)

@@ -578,12 +578,13 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
                 # Handle tooltip
                 self._tooltip_timer.stop()
                 self._tooltip_timer.start(300) # 300ms delay
-                self._last_tooltip_pos = event.globalPos()
-                self._last_tooltip_local_pos = event.pos()
+                pos = event.position().toPoint()  # (pos() / globalPos() are deprecated in Qt 6)
+                self._last_tooltip_pos = event.globalPosition().toPoint()
+                self._last_tooltip_local_pos = pos
   
                 if self._is_panning:
-                    delta = event.pos() - self._last_pan_pos
-                    self._last_pan_pos = event.pos()
+                    delta = pos - self._last_pan_pos
+                    self._last_pan_pos = pos
                     
                     self._grow_scene_rect(False)  # no invisible wall while panning
                     self.view.setTransformationAnchor(QGraphicsView.NoAnchor)
