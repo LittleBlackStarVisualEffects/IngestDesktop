@@ -325,13 +325,14 @@ class SettingsMixin:
                 item.frame_start = stills_start
                 item.frame_end = stills_end
             elif cat == "Video":
-                # Start from TC if enabled and available in metadata
+                # Start from TC if enabled and available in metadata; the end follows the
+                # movie's length (logic/metadata.py video_frame_end)
+                from logic.metadata import video_frame_end
                 if video_tc and item.metadata.get("start_from_tc") is not None:
                     item.frame_start = item.metadata["start_from_tc"]
-                    item.frame_end = item.metadata["start_from_tc"]
                 else:
                     item.frame_start = video_start
-                    item.frame_end = video_start
+                item.frame_end = video_frame_end(item, item.frame_start)
             
         self.refresh_checks(log=False)  # the presets' checks may have changed
         self.model.layoutChanged.emit()

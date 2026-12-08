@@ -161,6 +161,108 @@ def timecode_to_frames(tc, fps):
     return total
 
 
+def _json(value):
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str) or not value.strip().startswith("{"):
+        return None
+    try:
+        data = json.loads(value)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def comfy_prompt_texts(metadata):
+    """{"prompt_text": ..., "negative_text": ...} from ComfyUI generation data in the
+    metadata: the "prompt" tag (API graph: node id -> {class_type, inputs}), or a "comment"
+    tag holding {"prompt": ...} (some save nodes). The positive / negative texts are found
+    by following a sampler's positive / negative inputs back to a text input; without a
+    sampler, every text-encode node's text counts as positive. {} when there is none."""
+    md = metadata or {}
+    graph = _json(md.get("prompt"))
+    if graph is None:
+        outer = _json(md.get("comment"))
+        if outer is not None:
+            graph = _json(outer.get("prompt")) or (outer if _looks_like_graph(outer) else None)
+    if not graph or not _looks_like_graph(graph):
+        return {}
+
+    def texts_from(ref, depth=0, seen=None):
+        """Strings reached from an input link [node_id, output]."""
+        seen = seen if seen is not None else set()
+        if depth > 8 or not isinstance(ref, list) or not ref:
+            return []
+        nid = str(ref[0])
+        node = graph.get(nid)
+        if nid in seen or not isinstance(node, dict):
+            return []
+        seen.add(nid)
+        inputs = node.get("inputs") or {}
+        own = [v for k, v in inputs.items() if isinstance(v, str) and v.strip()
+               and k.lower() in ("text", "prompt", "text_g", "text_l", "positive", "negative", "string")]
+        if own:
+            return own
+        out = []
+        for v in inputs.values():
+            out += texts_from(v, depth + 1, seen)
+        return out
+
+    pos, neg = [], []
+    for node in graph.values():
+        inputs = (node or {}).get("inputs") or {} if isinstance(node, dict) else {}
+        if "positive" in inputs or "negative" in inputs:
+            pos += texts_from(inputs.get("positive"))
+            neg += texts_from(inputs.get("negative"))
+    if not pos and not neg:
+        for node in graph.values():
+            if isinstance(node, dict) and "textencode" in str(node.get("class_type", "")).lower():
+                t = (node.get("inputs") or {}).get("text")
+                if isinstance(t, str) and t.strip():
+                    pos.append(t)
+    out = {}
+    uniq = lambda xs: " | ".join(dict.fromkeys(x.strip() for x in xs if x.strip()))
+    if pos:
+        out["prompt_text"] = uniq(pos)
+    if neg:
+        out["negative_text"] = uniq(neg)
+    return out
+
+
+def _looks_like_graph(d):
+    return isinstance(d, dict) and any(isinstance(v, dict) and "inputs" in v for v in d.values())
+
+
+def frame_count(metadata):
+    """The number of frames in `metadata` (nb_frames), or None when it is missing or not a
+    positive number ("N/A", "0"...)."""
+    try:
+        n = int(float((metadata or {}).get("nb_frames")))
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def video_frame_end(item, frame_start):
+    """Last frame of a movie that starts at frame_start: start + frame count - 1 (the count
+    from nb_frames, or duration x frame rate); frame_start when the length is not known."""
+    md = getattr(item, "metadata", None) or {}
+    n = frame_count(md)
+    if n is None:
+        rate = parse_rate(md.get("framerate") or md.get("avg_frame_rate") or md.get("r_frame_rate"))
+        try:
+            dur = float(md.get("duration"))
+        except (TypeError, ValueError):
+            dur = None
+        if rate and dur and dur > 0:
+            n = int(round(dur * rate))
+    try:
+        start = int(frame_start)
+    except (TypeError, ValueError):
+        return frame_start
+    return start + n - 1 if n else start
+
+
 def get_image_info_metadata(path_to_file, ffprobe_exe, oiiotool_exe, keys=None, logger=None, timeout=6.0):
     """Get flattened metadata from image file.
     
@@ -205,6 +307,12 @@ def get_image_info_metadata(path_to_file, ffprobe_exe, oiiotool_exe, keys=None, 
         fmt_dur = (ffprobe_stream.get("format") or {}).get("duration")
         if "duration" not in out and fmt_dur:
             out["duration"] = fmt_dur
+        # container tags (title, comment, encoder, and what ComfyUI writes: prompt, workflow);
+        # the video stream's own values win
+        for k, v in (((ffprobe_stream.get("format") or {}).get("tags")) or {}).items():
+            key = str(k).lower()
+            if key not in out:
+                out[key] = v
         return out
 
     metadata_stream = None
@@ -234,6 +342,9 @@ def get_image_info_metadata(path_to_file, ffprobe_exe, oiiotool_exe, keys=None, 
         logger.warning(f"Failed to get metadata from file: {path_to_file}")
         return {}
 
+    # ComfyUI generation data: short prompt texts next to the full JSON
+    metadata_stream.update(comfy_prompt_texts(metadata_stream))
+
     # Extract framerate
     # avg_frame_rate is the real rate; r_frame_rate can be a field/timebase rate
     for rate_key in ("avg_frame_rate", "r_frame_rate", "framespersecond"):
@@ -260,8 +371,10 @@ def get_image_info_metadata(path_to_file, ffprobe_exe, oiiotool_exe, keys=None, 
         except (TypeError, ValueError) as e:
             logger.warning(f"Cannot read timecode '{tc}': {e}")
 
-    # Calculate nb_frames (total frame count) if missing but duration/fps exist
-    if "nb_frames" not in metadata_stream:
+    # Calculate nb_frames (total frame count) if missing - or unusable ("N/A", 0: some
+    # mov / mxf containers) - but duration/fps exist
+    if frame_count(metadata_stream) is None:
+        metadata_stream.pop("nb_frames", None)
         if "duration" in metadata_stream and "framerate" in metadata_stream:
             try:
                 dur = float(metadata_stream["duration"])

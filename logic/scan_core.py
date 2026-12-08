@@ -608,10 +608,8 @@ class ScanCore:
             start_from_tc = metadata.get("start_from_tc")
             if start_from_tc is not None:
                 item.frame_start = start_from_tc
-        try:
-            item.frame_end = item.frame_start + int(item.metadata.get("nb_frames")) - 1
-        except (ValueError, TypeError):
-            item.frame_end = item.frame_start
+        from logic.metadata import video_frame_end
+        item.frame_end = video_frame_end(item, item.frame_start)
 
     def _resolve_fps(self, item):
         p_data = item.preset_data or {}

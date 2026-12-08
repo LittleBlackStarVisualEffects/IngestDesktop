@@ -22,6 +22,7 @@ def _is_checked(value):
         return value == Qt.Checked
 
 
+ALL_TOKENS_MAX = 200  # longest metadata value shown in the All Tokens column
 GROUP_NAME_HEADER = "Group Name"  # column 6 header while Show Grouped is on
 CHECK_ERROR_BG = "#5a1e1e"    # row of an item with failed Error checks
 CHECK_WARNING_BG = "#4a3815"  # row of an item with failed Warning checks
@@ -676,7 +677,10 @@ class ImageTableModel(ItemContext, QAbstractTableModel):
         primary_names = ["folder_name", "task_name", "variant_parsed", "sequence", "episode"]
         for mk, mv in (item.metadata or {}).items():
             if mk not in primary_names:
-                pairs.append(f"{{metadata.{mk}}}={mv}")
+                text = str(mv)
+                if len(text) > ALL_TOKENS_MAX:   # e.g. a ComfyUI workflow: in full in the Inspector
+                    text = text[:ALL_TOKENS_MAX] + "\u2026"
+                pairs.append(f"{{metadata.{mk}}}={text}")
         return "  ".join(pairs)
 
 

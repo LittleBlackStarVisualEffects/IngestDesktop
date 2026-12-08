@@ -113,7 +113,7 @@
     },
     "Pairing": {
         "pair_existing_media": true,
-        "pair_name_mode": "same",
+        "pair_name_mode": "suffix",
         "pair_review_folder": "_review",
         "pair_thumb_folder": "_thumbs",
         "pair_max_reviews": 1
@@ -125,7 +125,7 @@
         "clip_file_counter": 3
     },
     "GUI": {
-        "default_columns": 11,
+        "default_columns": 5,
         "default_text_size": 30,
         "default_thumb_size": 1278,
         "label_allowed_chars": "^[a-zA-Z_0-9-]$",
@@ -238,7 +238,7 @@
                     "Review Tags": "passing;ftrackreview;webreview",
                     "Enabled": true,
                     "Checks": [],
-                    "Active": true
+                    "Active": false
                 },
                 {
                     "Name": "any seqence",
@@ -271,7 +271,7 @@
                     "Review Tags": "passing;ftracreview;webreview",
                     "Enabled": true,
                     "Checks": [],
-                    "Active": false
+                    "Active": true
                 }
             ],
             "videos": [
@@ -306,7 +306,7 @@
                     "Review Tags": "passing;ftrackreview;webreview",
                     "Enabled": true,
                     "Checks": [],
-                    "Active": true
+                    "Active": false
                 },
                 {
                     "Name": "mov",
@@ -339,7 +339,7 @@
                     "Review Tags": "passing;ftrackreview;webreview",
                     "Enabled": true,
                     "Checks": [],
-                    "Active": false
+                    "Active": true
                 }
             ],
             "other": [
