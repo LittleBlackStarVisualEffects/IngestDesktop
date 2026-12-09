@@ -601,19 +601,19 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
             self._tooltip_timer.stop()
             QToolTip.hideText()
             if source in (self.view, self.view.viewport()):
-                self._last_click_scene_pos = self.view.mapToScene(event.pos())
+                self._last_click_scene_pos = self.view.mapToScene(event.position().toPoint())
                 
                 is_middle = event.button() == Qt.MiddleButton
                 is_ctrl_left = event.button() == Qt.LeftButton and (event.modifiers() & Qt.ControlModifier)
                 
                 if is_middle or is_ctrl_left:
                     self._is_panning = True
-                    self._last_pan_pos = event.pos()
+                    self._last_pan_pos = event.position().toPoint()
                     self.view.viewport().setCursor(Qt.ClosedHandCursor)
                     return True
                     
                 # Decide "empty canvas" before the placement marker is added under the mouse
-                clicked_empty = self._item_at(event.pos()) is None
+                clicked_empty = self._item_at(event.position().toPoint()) is None
                 # Selection as it was before this click: a double-click on empty space
                 # frames it (the first click of the double-click clears the selection)
                 if clicked_empty and event.button() == Qt.LeftButton:
@@ -621,15 +621,15 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
                         it for it in self.scene.selectedItems() if it.isVisible()]
                 if event.button() == Qt.LeftButton:
                     if clicked_empty:
-                        self._marked_placement_pos = self.view.mapToScene(event.pos())
+                        self._marked_placement_pos = self.view.mapToScene(event.position().toPoint())
                         self._show_placement_marker(self._marked_placement_pos)
                     elif event.modifiers() & Qt.AltModifier:
-                        self._unlock_pair_for(self._item_at(event.pos()))
+                        self._unlock_pair_for(self._item_at(event.position().toPoint()))
 
                 if event.button() == Qt.RightButton:
                     # Select the item under the mouse if it's not already selected,
                     # but do not clear selection if right-clicking empty space or a selected item.
-                    item = self._item_at(event.pos())
+                    item = self._item_at(event.position().toPoint())
                     selectable_item = None
                     temp = item
                     while temp:
@@ -659,7 +659,7 @@ class ThumbnailArea(CanvasLayoutMixin, CanvasAnnotationsMixin, CanvasVideoMixin,
         
         if event.type() == QEvent.MouseButtonDblClick:
             if source is self.view.viewport():
-                item = self._item_at(event.pos())
+                item = self._item_at(event.position().toPoint())
                 if item:
                     # Ignore double-clicks on text notes and backdrops
                     temp = item

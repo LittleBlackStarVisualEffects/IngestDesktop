@@ -79,3 +79,22 @@ class TestGroupingEngine(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestGroupDefTaskFromAyon(unittest.TestCase):
+    """Task Name(s) in a group definition match the item's AYON task (or the parsed one)."""
+
+    def test_ayon_task_and_parsed_task(self):
+        defs = [{"name": "CGrenderGroup", "enabled": True, "task_types": "", "task_names": "lgt"},
+                {"name": "TypeGroup", "enabled": True, "task_types": "Compositing, Roto", "task_names": ""}]
+        a = ImageItem(file_path="c:/t/DB_066C_0030_lgt_explosion_v48.1100.exr", label="a")
+        a.ayon_task_name, a.ayon_task_type = "lgt", "Lighting"
+        self.assertEqual(find_matching_group_def([a], defs)["name"], "CGrenderGroup")
+        b = ImageItem(file_path="c:/t/b.exr", label="b")
+        b.metadata["task_name"] = "LGT"          # parsed from the file name, any case
+        self.assertEqual(find_matching_group_def([b], defs)["name"], "CGrenderGroup")
+        c = ImageItem(file_path="c:/t/c.exr", label="c")
+        c.ayon_task_name, c.ayon_task_type = "paint", "Roto"   # comma separated types
+        self.assertEqual(find_matching_group_def([c], defs)["name"], "TypeGroup")
+        d = ImageItem(file_path="c:/t/d.exr", label="d")
+        self.assertIsNone(find_matching_group_def([d], defs))

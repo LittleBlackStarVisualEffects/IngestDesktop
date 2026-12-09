@@ -13,6 +13,14 @@ from logic.settings import value
 class PreferencesDialog(QDialog):
     applied = Signal(object)
     
+    @staticmethod
+    def _hline():
+        """A thin horizontal separator line between groups of settings."""
+        line = QFrame()
+        line.setFrameShape(QFrame.HLine)
+        line.setFrameShadow(QFrame.Sunken)
+        return line
+
     def __init__(self, config, secrets, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Preferences")
@@ -139,9 +147,29 @@ class PreferencesDialog(QDialog):
         self.timezone_offset_a = QLineEdit(self.config.get("timezone_offset_a", "+00:00"))
         self.timezone_offset_b = QLineEdit(self.config.get("timezone_offset_b", "+00:00"))
         
+        self.form.addRow(self._hline())  # -- the Ingest Report settings --
         self.form.addRow("Create Ingest Report:", self.create_ingest_report)
         self.form.addRow("Timezone Offset A:", self.timezone_offset_a)
         self.form.addRow("Timezone Offset B:", self.timezone_offset_b)
+
+        self.report_show_times = QCheckBox("Show local and client times")
+        self.report_show_times.setChecked(bool(value(self.config, "report_show_times")))
+        self.report_check_messages = QCheckBox("Show check error / warning messages under the row")
+        self.report_check_messages.setChecked(bool(value(self.config, "report_check_messages")))
+        self.report_page_size = QComboBox()
+        self.report_page_size.addItems(["A4", "Letter", "Continuous"])
+        self.report_page_size.setCurrentText(str(value(self.config, "report_page_size")))
+        self.report_orientation = QComboBox()
+        self.report_orientation.addItems(["Landscape", "Portrait"])
+        self.report_orientation.setCurrentText(str(value(self.config, "report_orientation")))
+        report_page_layout = QHBoxLayout()
+        report_page_layout.addWidget(self.report_page_size)
+        report_page_layout.addWidget(self.report_orientation)
+        report_page_layout.addStretch()
+        self.form.addRow("Report:", self.report_show_times)
+        self.form.addRow("", self.report_check_messages)
+        self.form.addRow("Report Page:", report_page_layout)
+        self.form.addRow(self._hline())
 
         self.play_sounds = QCheckBox("Play notification sounds")
         self.play_sounds.setToolTip("Play a system sound when confirmation dialogs appear (settings saved, preset saved, export, ingest finished).")
@@ -688,7 +716,7 @@ class PreferencesDialog(QDialog):
         self.default_thumb_size.setSuffix(" px")
         self.default_thumb_size.setValue(self.config.get("default_thumb_size", 150))
 
-        self.label_regex = QLineEdit(self.config.get("label_allowed_chars", "^[a-zA-Z_0-9-]+$"))
+        self.label_regex = QLineEdit(value(self.config, "label_allowed_chars"))
         
 
         self.disable_inline_video = QCheckBox("Disable Inline Video Player (Always use default system player)")
@@ -990,6 +1018,34 @@ class PreferencesDialog(QDialog):
         poll_row.addWidget(self.deadline_poll_seconds)
         poll_row.addStretch()
         self.deadline_form.addRow("Finished reviews:", poll_row)
+
+        # Publish Ayon Deadline (install.json, per machine)
+        self.deadline_form.addRow(self._hline())
+        self.deadline_form.addRow(QLabel("<b>Publish Ayon Deadline</b>"))
+        self.deadline_publish_farm_check = QCheckBox("Ingest Check, statuses and PDF report as a farm job (the app can be closed)")
+        self.deadline_publish_farm_check.setChecked(bool(value(self.config, "deadline_publish_farm_check")))
+        self.deadline_form.addRow("Ingest Check:", self.deadline_publish_farm_check)
+        self.deadline_publish_console = QLineEdit(self.secrets.get("deadline_publish_console", ""))
+        self.deadline_publish_console.setPlaceholderText("same as AYON Console Path")
+        self.deadline_form.addRow("AYON Console on the farm:", self.deadline_publish_console)
+        self.deadline_publish_csv_folder = QLineEdit(self.secrets.get("deadline_publish_csv_folder", ""))
+        self.deadline_publish_csv_folder.setPlaceholderText("next to the Ingest Log (must be reachable by the farm)")
+        self.deadline_form.addRow("Publish CSV Folder:", self.deadline_publish_csv_folder)
+        self.deadline_publish_pool = QLineEdit(self.secrets.get("deadline_publish_pool", ""))
+        self.deadline_publish_pool.setPlaceholderText("same as Primary Pool")
+        self.deadline_form.addRow("Publish Pool:", self.deadline_publish_pool)
+        self.deadline_publish_group = QLineEdit(self.secrets.get("deadline_publish_group", ""))
+        self.deadline_publish_group.setPlaceholderText("same as Group")
+        self.deadline_form.addRow("Publish Group:", self.deadline_publish_group)
+        self.deadline_publish_timeout = QSpinBox()
+        self.deadline_publish_timeout.setRange(0, 1440)
+        self.deadline_publish_timeout.setSuffix(" min")
+        self.deadline_publish_timeout.setSpecialValueText("no timeout")
+        self.deadline_publish_timeout.setValue(int(self.secrets.get("deadline_publish_timeout", 60) or 0))
+        self.deadline_form.addRow("Publish Timeout:", self.deadline_publish_timeout)
+        self.deadline_publish_pass_ftrack = QCheckBox("Pass AYON / Ftrack credentials to the jobs (visible in Deadline)")
+        self.deadline_publish_pass_ftrack.setChecked(bool(value(self.secrets, "deadline_publish_pass_ftrack")))
+        self.deadline_form.addRow("", self.deadline_publish_pass_ftrack)
 
         self.deadline_layout.addLayout(self.deadline_form)
         self.deadline_layout.addStretch()
@@ -1403,6 +1459,7 @@ class PreferencesDialog(QDialog):
             "rescan_after_conversions": self.rescan_after_conversions.isChecked(),
             "deadline_poll_enabled": self.deadline_poll_enabled.isChecked(),
             "deadline_poll_seconds": self.deadline_poll_seconds.value(),
+            "deadline_publish_farm_check": self.deadline_publish_farm_check.isChecked(),
             "age_source": self.age_source.currentText(),
             "label_allowed_chars": self.label_regex.text(),
             "item_info_align": self.item_info_align.currentText(),
@@ -1438,6 +1495,10 @@ class PreferencesDialog(QDialog):
             "create_ingest_report": self.create_ingest_report.isChecked(),
             "timezone_offset_a": self.timezone_offset_a.text(),
             "timezone_offset_b": self.timezone_offset_b.text(),
+            "report_show_times": self.report_show_times.isChecked(),
+            "report_check_messages": self.report_check_messages.isChecked(),
+            "report_page_size": self.report_page_size.currentText(),
+            "report_orientation": self.report_orientation.currentText(),
             "presets": presets,
             "extensions": extensions,
             "stills_start_frame": stills_start,
@@ -1534,6 +1595,12 @@ class PreferencesDialog(QDialog):
             "deadline_priority": self.deadline_priority.value(),
             "deadline_machine_limit": self.deadline_machine_limit.value(),
             "deadline_concurrent_tasks": self.deadline_concurrent_tasks.value(),
+            "deadline_publish_console": self.deadline_publish_console.text(),
+            "deadline_publish_csv_folder": self.deadline_publish_csv_folder.text(),
+            "deadline_publish_pool": self.deadline_publish_pool.text(),
+            "deadline_publish_group": self.deadline_publish_group.text(),
+            "deadline_publish_pass_ftrack": self.deadline_publish_pass_ftrack.isChecked(),
+            "deadline_publish_timeout": self.deadline_publish_timeout.value(),
             "ayon_thumbnails_cache": self.ayon_thumbnails_cache.text()
         }
         return new_config, new_secrets

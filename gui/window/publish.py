@@ -37,6 +37,9 @@ from logic.grouping_engine import (
 )
 from gui.window.dialogs import RenameDialog, HelpContentWidget, HelpOverlay, SearchReplaceDialog
 from gui.window.ayon_threads import AyonFolderThumbnailThread, AyonThumbnailDownloadThread, AyonGetRepreThread
+import html as html_lib
+from logic.settings import value
+
 
 
 class PublishMixin:
@@ -317,12 +320,15 @@ class PublishMixin:
             self.log_message(f"Version check failed during export: {e}", "error")
             return {}
 
-    def perform_publish_local(self):
+    def _validated_for_publish(self, title):
+        """The tagged items that pass validation (duplicates, versions, groups, checks);
+        asks whether to go on when some are skipped. None = nothing to publish / canceled."""
         tagged_items = self._get_tagged_for_ingest()
-        if not tagged_items: return
-        
+        if not tagged_items:
+            return None
+
         # 1. Validate items
-        self.log_message("Publish Local: Running validation checks...")
+        self.log_message(f"{title}: Running validation checks...")
         valid_items, dup_groups, collision_details = self._validate_tagged_items(tagged_items)
         
         total_dups = sum(len(g) for g in dup_groups.values())
@@ -382,15 +388,24 @@ class PublishMixin:
             if not valid_items:
                 dialog_text = "<b>All selected items were skipped due to validation errors:</b><br/><br/>"
                 dialog_text += "<br/>".join(popup_lines)
-                QMessageBox.warning(self, "Publish Ayon Local", dialog_text)
-                return
+                QMessageBox.warning(self, title, dialog_text)
+                return None
             else:
                 dialog_text = f"<b>Found {total_dups + total_colls} invalid items which will be skipped:</b><br/><br/>"
                 dialog_text += "<br/>".join(popup_lines)
                 dialog_text += f"<br/><b>Do you want to proceed with publishing the remaining {len(valid_items)} valid item(s)?</b>"
-                res = QMessageBox.question(self, "Publish Ayon Local", dialog_text, QMessageBox.Yes | QMessageBox.No)
+                res = QMessageBox.question(self, title, dialog_text, QMessageBox.Yes | QMessageBox.No)
                 if res == QMessageBox.No:
-                    return
+                    return None
+
+        if not valid_items:
+            self.log_message(f"{title}: nothing left to publish after validation.", "warning")
+        return valid_items
+
+    def perform_publish_local(self):
+        valid_items = self._validated_for_publish("Publish Ayon Local")
+        if not valid_items:
+            return
 
         # 2. Proceed with publish
         project = self.ayon_panel.combo_project.currentText()
@@ -535,11 +550,11 @@ class PublishMixin:
                                         col("version", "v"), self._ingest_item_map(valid_items))
         if getattr(self, "_last_report_path", None):
             self._offer_report(self._last_report_path,
-                               f"Publish finished. Ingest Check did not run ({reason}).")
+                               f"Publish finished. Ingest Check did not run ({reason}).", csv_path=csv_path)
 
     # -- the PDF report ---------------------------------------------------------
     def open_report(self, path):
-        """Open the PDF report in the default viewer."""
+        """Open the PDF report (or the CSV log) in its default application."""
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
         if not path or not os.path.exists(path):
@@ -548,25 +563,34 @@ class PublishMixin:
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
         return True
 
-    def _offer_report(self, path, text):
-        """Ask whether to open the report that was just written."""
+    def _offer_report(self, path, text, csv_path=None):
+        """After a publish without Ingest Check: the files written, with Open / Reveal."""
+        self._show_publish_result("Publish Report", html_lib.escape(text),
+                                  [("Ingest log", csv_path), ("PDF report", path)])
+
+    def _show_publish_result(self, title, html, files, warning=False):
+        """The publish summary with the Ingest Log CSV and PDF report: Open and Reveal buttons."""
+        files = [(label, p) for label, p in files if p]
         if os.environ.get("INGESTDESKTOP_NO_DIALOGS"):
-            print(f"[Publish] {text} Report: {path}")
-            return
-        from PySide6.QtWidgets import QMessageBox
-        import html as html_lib
-        box = QMessageBox(self)
-        box.setWindowTitle("Publish Report")
-        box.setText(f"{html_lib.escape(text)}<br/><br/><b>PDF report:</b> {html_lib.escape(path)}"
-                    "<br/><br/>Open the report?")
-        box.setIconPixmap(self.style().standardIcon(QStyle.SP_MessageBoxInformation).pixmap(48, 48))
-        btn_open = box.addButton("Open Report", QMessageBox.AcceptRole)
-        box.addButton("Close", QMessageBox.RejectRole)
-        box.setDefaultButton(btn_open)
-        play_notification_sound(self.config)
-        box.exec()
-        if box.clickedButton() is btn_open:
-            self.open_report(path)
+            print(f"[Publish] {title}: " + ", ".join(f"{l}: {p}" for l, p in files))
+            return None
+        from gui.publish_result_dialog import PublishResultDialog
+        dlg = PublishResultDialog(
+            title, html, files,
+            icon=QStyle.SP_MessageBoxWarning if warning else QStyle.SP_MessageBoxInformation,
+            parent=self, open_file=self.open_report, reveal_file=self.reveal_file,
+            default_open="PDF report")
+        play_notification_sound(self.config, error=warning)
+        dlg.exec()
+        return dlg
+
+    def reveal_file(self, path):
+        """Show the file in Explorer / Finder."""
+        from gui.publish_result_dialog import reveal_path
+        if not reveal_path(path):
+            self.log_message(f"File not found: {path}", "error")
+            return False
+        return True
 
     def _on_publish_finished(self, csv_path, valid_items):
         self.log_message("Publish process finished.", "success")
@@ -599,6 +623,35 @@ class PublishMixin:
             self.log_message(f"Ingest Log file not found at: {csv_path}", "error")
             return
             
+        prepared = self._prepare_ingest_check(csv_path, valid_items)
+        if prepared is None:
+            return
+        ctx, check_rows = prepared
+        from logic.ingest_check import IngestChecker
+        checker = IngestChecker(ayon_api, project, dict(self.config))
+
+        class IngestCheckWorker(QThread):
+            message = Signal(str, str)
+
+            def run(self_w):
+                checker.log = lambda level, text: self_w.message.emit(text, level)
+                try:
+                    self_w.results = checker.check(check_rows)
+                except Exception as e:  # never leave the publish without a result
+                    self_w.results = [f"Failed: Error checking AYON database: {e}" for _ in check_rows]
+
+        worker = IngestCheckWorker()
+        worker.results = []
+        worker.message.connect(lambda text, level: self.log_message(text, level))
+        worker.finished.connect(lambda: self._finish_ingest_check(ctx, worker.results))
+        self._ingest_check_worker = worker  # keep a reference while it runs
+        self.log_message(f"Checking {len(check_rows)} rows in AYON...", "info")
+        worker.start()
+
+    def _prepare_ingest_check(self, csv_path, valid_items):
+        """(ctx, check rows) for the Ingest Check of a written ingest log CSV: what to look
+        for per CSV row (logic/ingest_check.Row), worked out here because it needs the
+        items and the model. None when the CSV can't be read."""
         delimiter = self.config.get("csv_delimiter", ",")
         quotechar = self.config.get("csv_quotechar", '"')
         
@@ -607,7 +660,7 @@ class PublishMixin:
             headers, rows = read_csv(csv_path, delimiter, quotechar)
         except Exception as e:
             self.log_message(f"Error reading Ingest Log file: {e}", "error")
-            return
+            return None
         cols = find_columns(headers)
         file_path_col, ayon_path_col = cols["file_path"], cols["ayon_path"]
         product_name_col, version_col = cols["product_name"], cols["version"]
@@ -637,30 +690,36 @@ class PublishMixin:
             if not repre_name and file_path_val:
                 repre_name = os.path.splitext(file_path_val)[1].replace(".", "").lower()
             task_name = row[task_col] if (0 <= task_col < len(row) and row[task_col]) else ""
-            check_rows.append(Row(ayon_path_val, product_name_val, version_val, repre_name, task_name))
+            # product type, variant and task: AYON builds the product name from them
+            # with the project's anatomy templates (logic/product_names.py)
+            ptype, variant, task_type = self._csv_type_and_variant(headers, row)
+            if matched_item is not None:
+                ptype = self.model.expand_tokens("{product_type}", matched_item) or ptype
+                variant = self.model.variant_value(matched_item) or variant
+                task_type = self.model.expand_tokens("{task_type}", matched_item) or task_type
+                task_name = task_name or self.model.expand_tokens("{task_name}", matched_item)
+            check_rows.append(Row(ayon_path_val, product_name_val, version_val, repre_name, task_name,
+                                  product_type=ptype, variant=variant, task_type=task_type))
 
         ctx = dict(csv_path=csv_path, headers=headers, rows=rows, item_map=item_map,
                    delimiter=delimiter, quotechar=quotechar, file_path_col=file_path_col,
                    ayon_path_col=ayon_path_col, version_col=version_col)
-        checker = IngestChecker(ayon_api, project, dict(self.config))
+        return ctx, check_rows
 
-        class IngestCheckWorker(QThread):
-            message = Signal(str, str)
-
-            def run(self_w):
-                checker.log = lambda level, text: self_w.message.emit(text, level)
-                try:
-                    self_w.results = checker.check(check_rows)
-                except Exception as e:  # never leave the publish without a result
-                    self_w.results = [f"Failed: Error checking AYON database: {e}" for _ in check_rows]
-
-        worker = IngestCheckWorker()
-        worker.results = []
-        worker.message.connect(lambda text, level: self.log_message(text, level))
-        worker.finished.connect(lambda: self._finish_ingest_check(ctx, worker.results))
-        self._ingest_check_worker = worker  # keep a reference while it runs
-        self.log_message(f"Checking {len(check_rows)} rows in AYON...", "info")
-        worker.start()
+    @staticmethod
+    def _csv_type_and_variant(headers, row):
+        """(product type, variant, task type) from the CSV columns, '' where missing."""
+        out = {"type": "", "variant": "", "task_type": ""}
+        for idx, h in enumerate(headers):
+            h_lower = h.lower().strip()
+            val = row[idx] if idx < len(row) else ""
+            if h_lower in ("product type", "product_type", "producttype", "family"):
+                out["type"] = val
+            elif h_lower == "variant":
+                out["variant"] = val
+            elif h_lower in ("task type", "task_type"):
+                out["task_type"] = val
+        return out["type"], out["variant"], out["task_type"]
 
     def _product_name_from_csv_row(self, headers, row):
         """Product name rebuilt from 'Product Type' + 'Variant' columns (rows without an item)."""
@@ -677,6 +736,40 @@ class PublishMixin:
             variant_val = variant_val[0].upper() + variant_val[1:]
         return f"{p_type_val}{variant_val}"
 
+    @staticmethod
+    def _ingest_summary_html(check_results, title="AYON Ingest Verification Complete"):
+        """The summary shown after the Ingest Check: counts, and the failures."""
+        ok_count = list(check_results).count("OK")
+        fail_count = len(check_results) - ok_count
+        text = f"<h3>{title}</h3>"
+        text += f"<p><b>Total checked:</b> {len(check_results)}<br/>"
+        text += f"<span style='color: #4caf50;'><b>Successfully Ingested (OK):</b> {ok_count}</span><br/>"
+        if fail_count > 0:
+            text += f"<span style='color: #f44336;'><b>Failed Ingest Check:</b> {fail_count}</span></p>"
+            text += "<p><b>Ingest failure details:</b><ul style='color: #f44336;'>"
+            text += "".join(f"<li>{html_lib.escape(str(r))}</li>" for r in check_results if r != "OK")
+            text += "</ul></p>"
+        else:
+            text += "<span style='color: #4caf50;'><b>All items ingested perfectly!</b></span></p>"
+        return text
+
+    def _apply_ingest_results(self, ctx, check_results):
+        """Ingest status (OK / Failed) of the items, from the check results per CSV row."""
+        rows, item_map, file_path_col = ctx["rows"], ctx["item_map"], ctx["file_path_col"]
+        item_statuses = {}
+        for row, status_str in zip(rows, check_results):
+            file_path_val = row[file_path_col] if 0 <= file_path_col < len(row) else ""
+            if file_path_val:
+                norm_f = os.path.normpath(os.path.abspath(file_path_val)).lower()
+                item_statuses.setdefault(norm_f, []).append(status_str)
+        for norm_f, statuses in item_statuses.items():
+            matched_item = item_map.get(norm_f)
+            if matched_item:
+                matched_item.ingest_status = "Failed" if any(s != "OK" for s in statuses) else "OK"
+                self.model.update_item(matched_item)
+                if hasattr(self, "thumb_area"):
+                    self.thumb_area.note_ingest_result(matched_item, matched_item.ingest_status == "OK")
+
     def _finish_ingest_check(self, ctx, check_results):
         """Second half of the Ingest Check, back on the GUI thread: item statuses, the
         checked CSV, the PDF report and the summary."""
@@ -687,53 +780,21 @@ class PublishMixin:
         file_path_col, ayon_path_col, version_col = ctx["file_path_col"], ctx["ayon_path_col"], ctx["version_col"]
         if len(check_results) != len(rows):  # should not happen; keep the report consistent
             check_results = list(check_results) + ["Failed: not checked"] * (len(rows) - len(check_results))
-        item_statuses = {}
-        checked_rows = []
-        for row, status_str in zip(rows, check_results):
-            file_path_val = row[file_path_col] if file_path_col >= 0 else ""
-            if file_path_val:
-                norm_f = os.path.normpath(os.path.abspath(file_path_val)).lower()
-                item_statuses.setdefault(norm_f, []).append(status_str)
-            checked_rows.append(list(row) + [status_str])
+        self._apply_ingest_results(ctx, check_results)
 
-        # Update matching items with their final resolved status for this run
-        for norm_f, statuses in item_statuses.items():
-            matched_item = item_map.get(norm_f)
-            if matched_item:
-                if any(s != "OK" for s in statuses):
-                    matched_item.ingest_status = "Failed"
-                else:
-                    matched_item.ingest_status = "OK"
-                self.model.update_item(matched_item)
-                if hasattr(self, "thumb_area"):
-                    self.thumb_area.note_ingest_result(matched_item, matched_item.ingest_status == "OK")
-            
-        checked_headers = list(headers)
-        checked_headers.append("Check")
-        
+
+        from logic.ingest_finish import write_checked_csv
         try:
-            with open(csv_path, "w", newline="", encoding="utf-8") as f:
-                writer = csv.writer(f, delimiter=delimiter, quotechar=quotechar, quoting=csv.QUOTE_MINIMAL)
-                writer.writerow(checked_headers)
-                writer.writerows(checked_rows)
+            new_csv_path, suffix, checked_rows, checked_headers = write_checked_csv(
+                csv_path, headers, rows, check_results, delimiter, quotechar)
         except Exception as e:
             self.log_message(f"Failed to overwrite checked CSV file: {e}", "error")
             return
-            
-        if all(res == "OK" for res in check_results):
-            suffix = "_checkedOK"
-        elif all(res.startswith("Failed") for res in check_results):
-            suffix = "_checkedFailed"
-        else:
-            suffix = "_checkedMixed"
-            
-        base_no_ext, ext = os.path.splitext(csv_path)
-        new_csv_path = f"{base_no_ext}{suffix}{ext}"
-        try:
-            shutil.move(csv_path, new_csv_path)
+        base_no_ext = os.path.splitext(csv_path)[0]
+        if new_csv_path != csv_path:
             self.log_message(f"Ingest Check completed! Result suffix: {suffix}. File renamed to: {os.path.basename(new_csv_path)}", "success")
-        except Exception as e:
-            self.log_message(f"Failed to rename Ingest Log CSV: {e}", "error")
+        else:
+            self.log_message("Failed to rename Ingest Log CSV.", "error")
 
         # Generate PDF Ingest Report if configured
         self._last_report_path = None
@@ -741,84 +802,15 @@ class PublishMixin:
             pdf_path = f"{base_no_ext}{suffix}.pdf"
             self.generate_ingest_pdf_report(pdf_path, checked_rows, checked_headers, file_path_col, ayon_path_col, version_col, item_map)
             
-        # Clearly communicate to the user that the item was ingested (OK/FAIL)
         ok_count = check_results.count("OK")
         fail_count = len(check_results) - ok_count
-        
-        from PySide6.QtWidgets import QMessageBox
-        msg = QMessageBox(self)
-        msg.setWindowTitle("AYON Ingest Check Summary")
-        msg.setStyleSheet("""
-            QMessageBox {
-                background-color: #323232;
-                color: #e0e0e0;
-            }
-            QLabel {
-                color: #e0e0e0;
-                font-family: 'Segoe UI', Arial;
-                font-size: 14px;
-            }
-            QPushButton {
-                background-color: #4e4e4e;
-                color: #e0e0e0;
-                border: 1px solid #1e1e1e;
-                padding: 5px 15px;
-                border-radius: 4px;
-                min-width: 80px;
-            }
-            QPushButton:hover {
-                border: 1px solid #ffa02f;
-            }
-        """)
-        
-        summary_text = "<h3>AYON Ingest Verification Complete</h3>"
-        summary_text += f"<p><b>Total checked:</b> {len(check_results)}<br/>"
-        summary_text += f"<span style='color: #4caf50;'><b>Successfully Ingested (OK):</b> {ok_count}</span><br/>"
-        if fail_count > 0:
-            summary_text += f"<span style='color: #f44336;'><b>Failed Ingest Check:</b> {fail_count}</span></p>"
-        else:
-            summary_text += f"<span style='color: #4caf50;'><b>All items ingested perfectly!</b></span></p>"
-            
-        if fail_count > 0:
-            summary_text += "<p><b>Ingest failure details:</b><ul style='color: #f44336;'>"
-            for r in check_results:
-                if r != "OK":
-                    summary_text += f"<li>{r}</li>"
-            summary_text += "</ul></p>"
-            
-        import html as html_lib
-        summary_text += f"<p><b>Ingest log:</b> {html_lib.escape(new_csv_path if os.path.exists(new_csv_path) else csv_path)}"
-        if getattr(self, "_last_report_path", None):
-            summary_text += f"<br/><b>PDF report:</b> {html_lib.escape(self._last_report_path)}"
-        summary_text += "</p>"
-        msg.setText(summary_text)
+        summary_text = self._ingest_summary_html(check_results)
 
-        # Sound is optional (Preferences > General > Play notification sounds, default off).
-        # A QMessageBox with a standard icon makes Windows play its own alert sound,
-        # so when sounds are off we show the same icon as a plain pixmap instead.
-        if fail_count > 0:
-            std_icon = QStyle.SP_MessageBoxWarning
-        else:
-            std_icon = QStyle.SP_MessageBoxInformation
-        if self.config.get("play_sounds", False):
-            msg.setIcon(QMessageBox.Warning if fail_count > 0 else QMessageBox.Information)
-            play_notification_sound(self.config, error=fail_count > 0)
-        else:
-            msg.setIconPixmap(self.style().standardIcon(std_icon).pixmap(48, 48))
-
-        btn_open = None
         report = getattr(self, "_last_report_path", None)
-        if report:
-            btn_open = msg.addButton("Open Report", QMessageBox.AcceptRole)
-            msg.addButton("Close", QMessageBox.RejectRole)
-            msg.setDefaultButton(btn_open)
-
-        if os.environ.get("INGESTDESKTOP_NO_DIALOGS"):
-            print(f"[Publish] Ingest Check: {ok_count} OK, {fail_count} failed. Report: {report}")
-        else:
-            msg.exec()
-            if btn_open is not None and msg.clickedButton() is btn_open:
-                self.open_report(report)
+        log_path = new_csv_path if os.path.exists(new_csv_path) else csv_path
+        self._show_publish_result("AYON Ingest Check Summary", summary_text,
+                                  [("Ingest log", log_path), ("PDF report", report)],
+                                  warning=fail_count > 0)
 
         # Hide the LOG window when pressing OK / closing the summary popup
         self.log_console.hide()
@@ -827,225 +819,63 @@ class PublishMixin:
         self.model.layoutChanged.emit()
 
     def generate_ingest_pdf_report(self, pdf_path, checked_rows, headers, file_path_col, ayon_path_col, version_col, item_map):
+        """The PDF Ingest Report of the checked rows (the last column is the check result);
+        drawn by logic/report_pdf.py, which the farm check job uses too."""
         self.log_message(f"Generating Ingest PDF report: {os.path.basename(pdf_path)}...", "info")
-        
         try:
-            import datetime
-            from datetime import timezone, timedelta
-            
-            # 1. Parse timezone offsets
-            def parse_offset_to_hours(offset_str):
-                import re
-                if not offset_str:
-                    return 0.0
-                offset_str = str(offset_str).strip()
-                match = re.match(r'^([+-]?)(\d+)(?::(\d+))?$', offset_str)
-                if match:
-                    sign = -1 if match.group(1) == '-' else 1
-                    hours = int(match.group(2))
-                    minutes = int(match.group(3)) if match.group(3) else 0
-                    return sign * (hours + minutes / 60.0)
-                try:
-                    return float(offset_str)
-                except ValueError:
-                    return 0.0
-
-            tz_a = self.config.get("timezone_offset_a", "+00:00")
-            tz_b = self.config.get("timezone_offset_b", "+00:00")
-            
-            # Local time A: do not subtract the offset A, just display the local system time of the app
-            local_now = datetime.datetime.now()
-            date_time_a = local_now.strftime("%Y-%m-%d %H:%M") + f" {tz_a}"
-            
-            # Client time B: convert to UTC, then apply client offset B
-            utc_now = datetime.datetime.now(timezone.utc)
-            hours_b = parse_offset_to_hours(tz_b)
-            time_b = utc_now + timedelta(hours=hours_b)
-            date_time_b = time_b.strftime("%Y-%m-%d %H:%M") + f" {tz_b}"
-
-            # 2. All published rows; the last column is the check result
-            import html as html_lib
-            esc = lambda v: html_lib.escape(str(v)) if v is not None else ""
-            report_rows = [r for r in checked_rows if r]
-            if not report_rows:
+            rows = [r for r in checked_rows if r]
+            infos = self._report_row_infos(headers, rows, file_path_col, ayon_path_col, version_col, item_map)
+            for info, row in zip(infos, rows):
+                info["check"] = row[-1]
+            if not infos:
                 self.log_message("Nothing was published; no PDF report written.", "warning")
                 return
-            ok_count = sum(1 for r in report_rows if r[-1] == "OK")
-            thumb_resources = []  # (name, QImage): QTextDocument does not render data: URLs
-
-            # Find Variant column in headers case-insensitively
-            variant_col = -1
-            for idx, h in enumerate(headers):
-                if h.lower().strip() == "variant":
-                    variant_col = idx
-                    break
-
-            # 3. Build HTML
-            html_rows = []
-            for row in report_rows:
-                file_path_val = row[file_path_col] if file_path_col >= 0 else ""
-                ayon_path_val = row[ayon_path_col] if ayon_path_col >= 0 else ""
-                version_val = row[version_col] if version_col >= 0 else ""
-                
-                filename = os.path.basename(file_path_val) if file_path_val else ""
-                
-                # Fetch matched item properties
-                matched_item = None
-                if file_path_val:
-                    norm_f = os.path.normpath(os.path.abspath(file_path_val)).lower()
-                    matched_item = item_map.get(norm_f)
-                
-                variant_val = ""
-                if matched_item:
-                    variant_val = matched_item.effective_variant
-                elif variant_col >= 0 and variant_col < len(row):
-                    variant_val = row[variant_col]
-
-                length = "1"
-                frame_start = "-"
-                frame_end = "-"
-                b64_image = ""
-                
-                if matched_item:
-                    # Frame range for sequences and videos (stills stay "-")
-                    fs, fe = matched_item.frame_start, matched_item.frame_end
-                    if (matched_item.is_sequence or matched_item.category == "Video") and \
-                            isinstance(fs, int) and isinstance(fe, int):
-                        frame_start, frame_end = str(fs), str(fe)
-                        length = str(fe - fs + 1)
-                    
-                    # Thumbnail as a document resource (kept with its aspect ratio)
-                    if matched_item.thumbnail and not matched_item.thumbnail.isNull():
-                        from PySide6.QtCore import Qt
-                        scaled_thumb = matched_item.thumbnail.scaled(75, 75, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-                        b64_image = f"thumb_{len(thumb_resources)}.png"
-                        thumb_resources.append((b64_image, scaled_thumb.toImage()))
-                
-                # Render Thumbnail cell
-                if b64_image:
-                    thumb_html = f'<img src="{b64_image}" />'
-                else:
-                    thumb_html = '<div style="width: 75px; height: 75px; background-color: #eaeaea; border: 1px solid #cccccc; border-radius: 4px; text-align: center; line-height: 75px; color: #888888; font-size: 10px;">No Image</div>'
-                
-                status_color = "#2e7d32" if row[-1] == "OK" else "#c62828"  # (no nested quotes in f-strings: Python 3.9)
-                html_rows.append(f"""
-                <tr>
-                    <td style="padding: 8px; text-align: center; border-bottom: 1px solid #eeeeee;">{thumb_html}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee; word-break: break-all;">{esc(filename)}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee;">{esc(variant_val)}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee;">{esc(ayon_path_val)}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee; text-align: center;">v{esc(version_val)}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee; text-align: center;">{length}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee; text-align: center;">{frame_start}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee; text-align: center;">{frame_end}</td>
-                    <td style="padding: 8px; border-bottom: 1px solid #eeeeee; color: {status_color};">{esc(row[-1])}</td>
-                </tr>
-                """)
-            
-            rows_html = "\n".join(html_rows)
-            
-            html_content = f"""
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="utf-8">
-                <style>
-                    body {{
-                        font-family: 'Segoe UI', Arial, sans-serif;
-                        color: #333333;
-                        margin: 0;
-                        padding: 0;
-                    }}
-                    h1 {{
-                        font-size: 24pt;
-                        color: #111111;
-                        margin: 0 0 8px 0;
-                    }}
-                    .subtitle {{
-                        font-size: 11pt;
-                        color: #666666;
-                        margin: 0 0 20px 0;
-                        line-height: 1.4;
-                    }}
-                    table {{
-                        width: 100%;
-                        border-collapse: collapse;
-                        margin-top: 10px;
-                    }}
-                    th {{
-                        background-color: #f7f7f7;
-                        border-bottom: 2px solid #dddddd;
-                        color: #222222;
-                        font-weight: bold;
-                        font-size: 11pt;
-                        padding: 8px;
-                        text-align: left;
-                    }}
-                    td {{
-                        font-size: 10pt;
-                        padding: 8px;
-                        border-bottom: 1px solid #eeeeee;
-                        vertical-align: middle;
-                    }}
-                </style>
-            </head>
-            <body>
-                <h1>Ingest Report</h1>
-                <div class="subtitle">
-                    <strong>Local:</strong> {date_time_a}<br/>
-                    <strong>Client:</strong> {date_time_b}<br/>
-                    <strong>Items:</strong> {len(report_rows)} published, {ok_count} confirmed in AYON
-                </div>
-                <table>
-                    <thead>
-                        <tr>
-                            <th style="width: 85px; text-align: center;">Thumbnail</th>
-                            <th>File Name</th>
-                            <th>Variant</th>
-                            <th>Ayon Folder</th>
-                            <th style="width: 55px; text-align: center;">Version</th>
-                            <th style="width: 70px; text-align: center;">Length (frames)</th>
-                            <th style="width: 65px; text-align: center;">Frame Start</th>
-                            <th style="width: 65px; text-align: center;">Frame End</th>
-                            <th>Check</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {rows_html}
-                    </tbody>
-                </table>
-            </body>
-            </html>
-            """
-            
-            # 4. Write to PDF using QPdfWriter
-            from PySide6.QtGui import QPdfWriter, QTextDocument, QPageLayout, QPageSize
-            from PySide6.QtCore import QMarginsF
-            
-            writer = QPdfWriter(pdf_path)
-            writer.setPageSize(QPageSize(QPageSize.A4))
-            
-            # Landscape orientation with half-sized margins (7.5mm)
-            layout = QPageLayout(
-                QPageSize(QPageSize.A4),
-                QPageLayout.Landscape,
-                QMarginsF(7.5, 7.5, 7.5, 7.5),
-                QPageLayout.Millimeter
-            )
-            writer.setPageLayout(layout)
-            
-            doc = QTextDocument()
-            doc.setHtml(html_content)
-            from PySide6.QtCore import QUrl
-            for res_name, res_img in thumb_resources:
-                doc.addResource(QTextDocument.ImageResource, QUrl(res_name), res_img)
-            doc.print_(writer)
-            del writer  # finalise the PDF file now, not at garbage collection
-            
+            from logic import report_pdf
+            report_pdf.write_report(
+                pdf_path, infos, value(self.config, "report_page_size"), value(self.config, "report_orientation"),
+                bool(value(self.config, "report_show_times")), bool(value(self.config, "report_check_messages")),
+                value(self.config, "timezone_offset_a"), value(self.config, "timezone_offset_b"))
             self._last_report_path = pdf_path
             self.log_message(f"Ingest PDF report written: {pdf_path}", "success")
         except Exception as e:
             self.log_message(f"Failed to generate Ingest PDF report: {e}", "error")
+
+    def _report_row_infos(self, headers, rows, file_path_col, ayon_path_col, version_col, item_map,
+                          thumb_dir=None):
+        """One report row dict per CSV row (logic/report_pdf.py), from the CSV and the
+        matching item: variant, frame range, thumbnail, failed check messages.
+        thumb_dir: save the thumbnails there as PNG files (for the farm check job) and
+        give their paths, instead of the images."""
+        from PySide6.QtCore import Qt as _Qt
+        from logic.report_pdf import ERROR_COLOR, WARNING_COLOR
+        variant_col = next((i for i, h in enumerate(headers) if h.lower().strip() == "variant"), -1)
+        out = []
+        for n, row in enumerate(rows):
+            file_path_val = row[file_path_col] if 0 <= file_path_col < len(row) else ""
+            item = None
+            if file_path_val:
+                item = item_map.get(os.path.normpath(os.path.abspath(file_path_val)).lower())
+            info = {"filename": os.path.basename(file_path_val) if file_path_val else "",
+                    "folder": row[ayon_path_col] if 0 <= ayon_path_col < len(row) else "",
+                    "version": row[version_col] if 0 <= version_col < len(row) else "",
+                    "variant": row[variant_col] if 0 <= variant_col < len(row) else "",
+                    "length": "1", "frame_start": "-", "frame_end": "-", "thumb": None, "messages": []}
+            if item is not None:
+                info["variant"] = item.effective_variant
+                fs, fe = item.frame_start, item.frame_end
+                if (item.is_sequence or item.category == "Video") and isinstance(fs, int) and isinstance(fe, int):
+                    info.update(frame_start=str(fs), frame_end=str(fe), length=str(fe - fs + 1))
+                if item.thumbnail and not item.thumbnail.isNull():
+                    img = item.thumbnail.scaled(75, 75, _Qt.KeepAspectRatio, _Qt.SmoothTransformation).toImage()
+                    if thumb_dir:
+                        path = os.path.join(thumb_dir, f"thumb_{n:04d}.png")
+                        info["thumb"] = path if img.save(path) else None
+                    else:
+                        info["thumb"] = img
+                info["messages"] = ([(ERROR_COLOR, "Error: " + str(m)) for m in (getattr(item, "check_errors", None) or [])]
+                                    + [(WARNING_COLOR, "Warning: " + str(m)) for m in (getattr(item, "check_warnings", None) or [])])
+            out.append(info)
+        return out
 
     def _get_tagged_for_ingest(self):
         v_stack_enabled = getattr(self.model, "v_stack_enabled", False)
@@ -1068,9 +898,32 @@ class PublishMixin:
         from logic.csv_export import write_csv
         write_csv(csv_path, items, column_defs, self.model.expand_tokens, delimiter, quotechar)
 
-    def perform_duplicate_check(self):
-        """Identify items sharing same {ayon_path}{product_name}{version} strings."""
-        self.log_message("Starting duplicate check...")
+    def _problem_popup(self, title, text):
+        """A warning window (only a log line when dialogs are off, e.g. in tests)."""
+        if os.environ.get("INGESTDESKTOP_NO_DIALOGS"):
+            print(f"[{title}] {text}")
+            return
+        QMessageBox.warning(self, title, text)
+
+    def run_checks_after_assign(self):
+        """After an AYON assignment: Version Check and Duplicate Check (as switched on next
+        to Export / Publish), quietly - a window only when they find a problem.
+        The groups are worked out again first: the task (and folder) is part of the group
+        key and of the group definitions' Task Name(s) / Task Type(s)."""
+        try:
+            self._update_grouping_and_inheritance()
+        except Exception as e:
+            self.log_message(f"Regrouping after the assignment failed: {e}", "warning")
+        if getattr(self, "chk_check_duplicates", None) is None or self.chk_check_duplicates.isChecked():
+            self.perform_duplicate_check(quiet=True)
+        if getattr(self, "chk_check_versions", None) is None or self.chk_check_versions.isChecked():
+            self.perform_version_collision_check(fix=False, quiet=True)
+
+    def perform_duplicate_check(self, quiet=False):
+        """Identify items sharing same {ayon_path}{product_name}{version} strings.
+        quiet: no window when everything is fine, no selection change (after an assignment)."""
+        if not quiet:
+            self.log_message("Starting duplicate check...")
         
         is_csv = self.spreadsheet._is_csv_mode
         
@@ -1101,7 +954,8 @@ class PublishMixin:
             candidates.append(item)
 
         if not candidates:
-            self.log_message("No candidate items (tagged, assigned, and filtered) for duplicate check.", "warning")
+            if not quiet:
+                self.log_message("No candidate items (tagged, assigned, and filtered) for duplicate check.", "warning")
             self.model.layoutChanged.emit()
             if is_csv:
                 self.csv_preview_model._refresh_data()
@@ -1128,18 +982,27 @@ class PublishMixin:
                 for it in group:
                     msg += f"   - {it.label} ({it.filename})\n"
             
-            self.select_items(list(duplicate_set))
-            msg += "\nThe duplicate items have been selected in the interface."
-            QMessageBox.warning(self, "Duplicate Check", msg)
+            if quiet:
+                msg += "\nThey are marked in the spreadsheet ({is_duplicate}); Export and Publish refuse them."
+            else:
+                self.select_items(list(duplicate_set))
+                msg += "\nThe duplicate items have been selected in the interface."
+            self._problem_popup("Duplicate Check", msg)
+        elif quiet:
+            self.log_message("Duplicate check: no duplicates.", "info")
         else:
             self.log_message("Duplicate check complete: No duplicates found among candidate items.", "success")
             show_info(self, "Duplicate Check", "No duplicate items found.", self.config)
 
-    def perform_version_collision_check(self, fix=False):
-        """Batch check current versions in AYON for tagged and filtered items."""
+    def perform_version_collision_check(self, fix=False, quiet=False):
+        """Batch check current versions in AYON for tagged and filtered items.
+        quiet: fewer log lines, and a window only when a version already exists in AYON."""
         project = self.ayon_panel.combo_project.currentText()
-        if not project: 
-            self.log_message("No project selected for version check.", "warning")
+        if not project:
+            if not quiet:
+                self.log_message("No project selected for version check.", "warning")
+            return
+        if quiet and not getattr(getattr(self, "ayon", None), "is_connected", False):
             return
         
         is_csv = self.spreadsheet._is_csv_mode
@@ -1162,10 +1025,12 @@ class PublishMixin:
             
             candidates.append(item)
 
-        self.log_message(f"Version Check: Found {len(candidates)} candidate items.")
+        if not quiet:
+            self.log_message(f"Version Check: Found {len(candidates)} candidate items.")
 
         if not candidates:
-            self.log_message("No candidate items (tagged, assigned, and filtered) for version collision check.", "warning")
+            if not quiet:
+                self.log_message("No candidate items (tagged, assigned, and filtered) for version collision check.", "warning")
             return
         
         path_map = self.ayon_panel.get_path_to_id_map()
@@ -1180,7 +1045,8 @@ class PublishMixin:
             variant = self.model.variant_value(item)
             prod_name = self.model.product_name(item)
             
-            self.log_message(f"Debug Item: {item.filename} | Variant: {variant} | Product: {prod_name}", "info")
+            if not quiet:
+                self.log_message(f"Debug Item: {item.filename} | Variant: {variant} | Product: {prod_name}", "info")
             
             if f_id:
                 folder_ids.add(f_id)
@@ -1223,19 +1089,46 @@ class PublishMixin:
                 self.finished.emit(versions)
 
         self._ver_thread = VersionThread(self.ayon, project, list(folder_ids))
-        self._ver_thread.finished.connect(lambda v_map: self._on_versions_fetched(v_map, items_to_check, fix=fix))
+        self._ver_thread.finished.connect(
+            lambda v_map: self._on_versions_fetched(v_map, items_to_check, fix=fix, quiet=quiet))
         self._ver_thread.start()
 
-    def _on_versions_fetched(self, v_map, items_to_check, fix=False):
+    def _version_keys(self, item, f_id, prod_name):
+        """Keys of v_map ("folder id|product name|type") the item's product may have: the
+        name from the project's product name templates (AYON anatomy) first, then ours."""
+        names = []
+        try:
+            from logic.product_names import expected_names
+            profiles = None
+            if getattr(self.ayon, "is_connected", False) and hasattr(self.ayon, "get_product_name_profiles"):
+                profiles = self.ayon.get_product_name_profiles(self.ayon_panel.combo_project.currentText())
+            variant = self.model.variant_value(item)
+            if item.product_type and variant:
+                names = expected_names(item.product_type, variant, getattr(item, "ayon_task_name", "") or "",
+                                       getattr(item, "ayon_task_type", "") or "", profiles)
+        except Exception:
+            names = []
+        if prod_name not in names:
+            names.append(prod_name)
+        return [f"{f_id}|{n}|{item.product_type}" for n in names]
+
+    def _on_versions_fetched(self, v_map, items_to_check, fix=False, quiet=False):
         updated = 0
         collision_mode = self.config.get("version_collision", "fail")
         
-        self.log_message(f"Debug: Received {len(v_map)} product versions from AYON.")
+        if not quiet:
+            self.log_message(f"Debug: Received {len(v_map)} product versions from AYON.")
+        lower_map = {str(k).lower(): v for k, v in (v_map or {}).items()}
         
         for item, f_id, prod_name in items_to_check:
             # Key is f"{f_id}|{prod_name}|{prod_type}"
-            key = f"{f_id}|{prod_name}|{item.product_type}"
-            last_v = v_map.get(key)
+            last_v = None
+            for key in self._version_keys(item, f_id, prod_name):
+                last_v = v_map.get(key)
+                if last_v is None:
+                    last_v = lower_map.get(key.lower())
+                if last_v is not None:
+                    break
             
             if last_v is not None:
                 item.last_ayon_version = last_v
@@ -1249,7 +1142,7 @@ class PublishMixin:
                 updated += 1
             else:
                 # Debug log for missing product
-                if len(v_map) > 0:
+                if len(v_map) > 0 and not quiet:
                     self.log_message(f"Debug: No match for {prod_name} ({item.product_type}) in folder {f_id}", "info")
                 item.last_ayon_version = 0 
                 item.version_collision = None 
@@ -1261,4 +1154,20 @@ class PublishMixin:
         )
         if self.spreadsheet._is_csv_mode:
             self.csv_preview_model._refresh_data()
-        self.log_message(f"Version check complete. Updated {updated} items.", "success")
+        if not quiet:
+            self.log_message(f"Version check complete. Updated {updated} items.", "success")
+            return
+        clashes = [it for it, _f, _p in items_to_check if getattr(it, "version_collision", None)]
+        if not clashes:
+            self.log_message("Version check: no version exists in AYON yet.", "info")
+            return
+        lines = [f"   - {it.label}: v{it.effective_version}, AYON already has v{it.last_ayon_version}"
+                 for it in clashes[:30]]
+        if len(clashes) > 30:
+            lines.append(f"   ... and {len(clashes) - 30} more")
+        self.log_message(f"Version check: {len(clashes)} item(s) have a version that already exists in AYON.",
+                         "warning")
+        self._problem_popup(
+            "Version Check",
+            f"{len(clashes)} item(s) have a version that already exists in AYON:\n\n" + "\n".join(lines)
+            + "\n\nVersion Check Fix sets them to the next free version.")

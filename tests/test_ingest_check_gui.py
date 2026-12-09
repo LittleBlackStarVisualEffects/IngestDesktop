@@ -17,6 +17,9 @@ class TestIngestCheckGui(unittest.TestCase):
     def setUp(self):
         self._exec = QMessageBox.exec
         QMessageBox.exec = lambda self_box: 0          # no modal summary in tests
+        from gui.publish_result_dialog import PublishResultDialog
+        self._result_exec = PublishResultDialog.exec
+        PublishResultDialog.exec = lambda dlg: 0
         self._ayon_api = sys.modules.get("ayon_api")
         self.api = FakeApi()
         sys.modules["ayon_api"] = self.api              # `import ayon_api` inside the check
@@ -33,6 +36,8 @@ class TestIngestCheckGui(unittest.TestCase):
 
     def tearDown(self):
         QMessageBox.exec = self._exec
+        from gui.publish_result_dialog import PublishResultDialog
+        PublishResultDialog.exec = self._result_exec
         if self._ayon_api is not None:
             sys.modules["ayon_api"] = self._ayon_api
         else:

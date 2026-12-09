@@ -1,4 +1,4 @@
-"""Guess AYON Folder and Task: one row per item that Guess Assign could not match exactly.
+"""Guess AYON Folder, Task, Variant: one row per item that Guess Assign could not match exactly.
 
 The rules at the top say how the folder, task and variant are guessed (logic/guess_assign.py):
   Folder   - from the file name, label, path or the Auto-Assign rules; which parts (groups)
@@ -91,22 +91,27 @@ class FuzzyAssignDialog(QDialog):
     """items: the items to guess. folders: AYON folder dicts (with tasks).
     rule: logic.guess_assign.Rule to start with. model: for the parsed variant.
     products_for: callable(folder) -> AYON products of the folder (for picking variants).
+    name_profiles: the project's product name templates (logic/product_names.py), so the
+        variant is read back correctly ("renderLgtUtils" -> "Utils"); None = guess.
 
     After exec(): result_assignments() -> [(item, folder, task, variant, by)] for ticked rows,
     by = "user" for rows picked by hand, else "guess"."""
 
-    def __init__(self, items, folders, rule=None, model=None, products_for=None, parent=None):
+    def __init__(self, items, folders, rule=None, model=None, products_for=None, parent=None,
+                 name_profiles=None):
         super().__init__(parent)
-        self.setWindowTitle("Guess AYON Folder and Task")
+        self.setWindowTitle("Guess AYON Folder, Task, Variant")
         self.resize(1300, min(260 + 34 * max(len(items), 4), 820))
         self.items = list(items)
         self.folders = list(folders)
         self.model = model
         self.products_for = products_for
+        self.name_profiles = name_profiles
         self.rule = rule or ga.Rule()
         self._products = {}       # folder path -> products (AYON, cached)
         self._picked = {}         # row -> folder chosen by hand
         self._hand_task = set()   # rows whose task / variant was changed by hand
+        self._hand_variant = set()  # rows whose variant was picked by hand (kept when spreading)
         self._building = False
 
         lay = QVBoxLayout(self)
@@ -360,14 +365,15 @@ class FuzzyAssignDialog(QDialog):
         self._folder_combos.append(fc)
         tc = QComboBox()
         tc.setToolTip("The task in that folder.")
-        tc.activated.connect(lambda _i, r=r: self._hand_task.add(r) or self._mark_by(r))
+        tc.activated.connect(lambda _i, r=r: self._on_task_activated(r))
         self.table.setCellWidget(r, C_TASK, tc)
         self._task_combos.append(tc)
         vc = QComboBox()
         vc.setEditable(True)
         vc.setToolTip("The variant (editable). With 'Pick from AYON task': the variants already published "
                       "under the task.")
-        vc.activated.connect(lambda _i, r=r: self._hand_task.add(r) or self._mark_by(r))
+        vc.activated.connect(lambda _i, r=r: self._on_variant_activated(r))
+        vc.lineEdit().editingFinished.connect(lambda r=r: self._on_variant_edited(r))
         self.table.setCellWidget(r, C_VARIANT, vc)
         self._variant_combos.append(vc)
 
@@ -477,6 +483,7 @@ class FuzzyAssignDialog(QDialog):
                 guesses = ga.folder_guesses(item, self.rule, self.folders)
                 self._fill_folder_combo(r, guesses)  # the ticks are the user's: left as they are
             self._refresh_task_and_variant(r)
+        self._spread_variants()
         self._update_info()
 
     def _current(self, r):
@@ -507,6 +514,68 @@ class FuzzyAssignDialog(QDialog):
         self._set_text(r, C_SCORE, "" if s is None else f"{int(round(s * 100))}%")
         self._mark_by(r)
 
+    def _spread_variants(self):
+        """'Pick from AYON task': the most probable variant per row, by the file name and
+        path parts; rows with the same folder, task and version get different variants."""
+        if not (self.rule.variant_on and self.rule.variant_mode == "pick"):
+            return
+        rows = []
+        for r, item in enumerate(self.items):
+            _s, folder = self._current(r)
+            task = self._task_combos[r].currentData()
+            if not folder or not isinstance(task, dict):
+                continue
+            existing = self._existing_variants(folder, task)
+            if not existing:
+                continue
+            parsed = getattr(item, "effective_variant", "") or ""
+            key = (folder.get("path"), task.get("name"), str(getattr(item, "effective_version", "")))
+            fixed = self._variant_combos[r].currentText() if r in self._hand_variant else None
+            rows.append((r, key, ga.variant_scores(item, existing, parsed), fixed))
+        chosen = ga.spread_variants(rows)
+        for r, key, scores, fixed in rows:
+            if r not in chosen:
+                continue
+            vc = self._variant_combos[r]
+            vc.blockSignals(True)
+            vc.clear()
+            first = chosen[r]
+            vc.addItem(first)
+            for v in sorted(scores, key=lambda v: (-scores[v], v.lower())):
+                if v != first:
+                    vc.addItem(v)
+            vc.setCurrentIndex(0)
+            vc.blockSignals(False)
+
+    def _on_task_activated(self, r):
+        """Task picked by hand: the variants of that task, then spread them again."""
+        self._hand_task.add(r)
+        _s, folder = self._current(r)
+        task = self._task_combos[r].currentData()
+        if r not in self._hand_variant:
+            vc = self._variant_combos[r]
+            existing = (self._existing_variants(folder, task)
+                        if self.rule.variant_mode == "pick" and isinstance(task, dict) else [])
+            v = ga.pick_variant(self.items[r], self.rule, existing, self.model)
+            vc.blockSignals(True)
+            vc.clear()
+            for x in ([v] if v else []) + [e for e in existing if e != v]:
+                vc.addItem(x)
+            vc.blockSignals(False)
+        self._spread_variants()
+        self._mark_by(r)
+
+    def _on_variant_activated(self, r):
+        self._hand_task.add(r)
+        self._hand_variant.add(r)
+        self._spread_variants()  # the others of the group move away from this variant
+        self._mark_by(r)
+
+    def _on_variant_edited(self, r):
+        vc = self._variant_combos[r]
+        if vc.currentText() != (vc.itemText(0) if vc.count() else ""):
+            self._on_variant_activated(r)
+
     def _existing_variants(self, folder, task):
         if not folder or not task or self.products_for is None:
             return []
@@ -516,7 +585,7 @@ class FuzzyAssignDialog(QDialog):
                 self._products[key] = list(self.products_for(folder) or [])
             except Exception:
                 self._products[key] = []
-        return ga.task_variants(self._products[key], task)
+        return ga.task_variants(self._products[key], task, self.name_profiles)
 
     def _mark_by(self, r):
         hand = r in self._picked or r in self._hand_task
@@ -538,12 +607,14 @@ class FuzzyAssignDialog(QDialog):
                 return
         self._picked[r] = folder
         self._hand_task.discard(r)
+        self._hand_variant.discard(r)
         self.learn_from_picks()
 
     def regenerate_row(self, r):
         guesses = ga.folder_guesses(self.items[r], self.rule, self.folders)
         self._fill_folder_combo(r, guesses, keep=self._picked.get(r))
         self._refresh_task_and_variant(r)
+        self._spread_variants()
 
     def learn_from_picks(self):
         """Find the folder rule that agrees with the folders picked by hand and guess the rest again."""

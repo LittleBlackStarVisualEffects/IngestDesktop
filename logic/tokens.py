@@ -150,6 +150,9 @@ class _Resolver:
             v = md.get(key)
             if v is None:
                 v = md.get(key.lower())
+            if v is None:  # token names may arrive lower-cased: ayon_folder_frameStart
+                low = key.lower()
+                v = next((val for k, val in md.items() if str(k).lower() == low), None)
             return None if v is None else v
 
         fn = getattr(self, "t_" + name.replace(".", "_"), None)

@@ -177,10 +177,11 @@ class SettingsMixin:
             self.log_message(f"Preferences: {problem}", "warning")
         self._warn_preset_problems()
         # Apply label regex
-        label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z_0-9-]+$")
+        from logic.settings import value as _pref
+        label_regex = _pref(self.config, "label_allowed_chars")
         # Upgrade old strict regex if found
         if label_regex == "^[a-zA-Z_-]*$":
-            label_regex = "^[a-zA-Z_0-9-]+$"
+            label_regex = _pref({}, "label_allowed_chars")
             self.config["label_allowed_chars"] = label_regex
             
         self.model.label_allowed_regex = label_regex
@@ -405,7 +406,8 @@ class SettingsMixin:
         self.thumb_area.high_res_size = self.config.get("thumb_size", 512)
         
         # Apply label regex update
-        label_regex = self.config.get("label_allowed_chars", "^[a-zA-Z_0-9-]+$")
+        from logic.settings import value as _pref
+        label_regex = _pref(self.config, "label_allowed_chars")
         self.model.label_allowed_regex = label_regex
         self.thumb_area.update_label_validator(label_regex)
         

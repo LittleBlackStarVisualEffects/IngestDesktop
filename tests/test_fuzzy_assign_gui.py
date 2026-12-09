@@ -1,4 +1,4 @@
-"""Guess AYON Folder and Task: the window, the rules, learning from picks, golden items."""
+"""Guess AYON Folder, Task, Variant: the window, the rules, learning from picks, golden items."""
 import sys
 import unittest
 
@@ -36,7 +36,7 @@ class TestWindow(unittest.TestCase):
     def test_one_row_per_item_and_title(self):
         items = [_item("obsdn_SH010_v001"), _item("obsdn_SH010_v002"), _item("whatever")]
         dlg = FuzzyAssignDialog(items, FOLDERS)
-        self.assertEqual(dlg.windowTitle(), "Guess AYON Folder and Task")
+        self.assertEqual(dlg.windowTitle(), "Guess AYON Folder, Task, Variant")
         self.assertEqual(dlg.table.rowCount(), 3)
         self.assertIn("/shots/sq010/sh0010", dlg._folder_combos[0].currentText())
         self.assertTrue(all(c.isChecked() for c in dlg._checks))  # opens with every row ticked

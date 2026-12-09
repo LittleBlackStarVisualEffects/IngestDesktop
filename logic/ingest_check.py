@@ -71,14 +71,42 @@ def repre_matches(ayon_name, wanted):
 # ----------------------------------------------------------------------------- the check
 class Row:
     """What is checked for one CSV row (filled in by the caller, see gui/window/publish.py)."""
-    __slots__ = ("folder_path", "product_name", "version", "representation", "task")
+    __slots__ = ("folder_path", "product_name", "version", "representation", "task",
+                 "product_type", "variant", "task_type")
 
-    def __init__(self, folder_path, product_name, version, representation, task=""):
+    def __init__(self, folder_path, product_name, version, representation, task="",
+                 product_type="", variant="", task_type=""):
         self.folder_path = folder_path or ""
-        self.product_name = product_name or ""
+        self.product_name = product_name or ""   # the name IngestDesktop gave it
         self.version = version
         self.representation = representation or ""
         self.task = task or ""
+        # for the name AYON builds from its anatomy (logic/product_names.py)
+        self.product_type = product_type or ""
+        self.variant = variant or ""
+        self.task_type = task_type or ""
+
+    def to_dict(self):
+        return {k: getattr(self, k) for k in self.__slots__}
+
+    @classmethod
+    def from_dict(cls, d):
+        """A Row from to_dict() output (the farm check job's JSON)."""
+        v = {k: None for k in cls.__slots__}
+        v.update({k: d[k] for k in cls.__slots__ if k in (d or {})})
+        return cls(v["folder_path"], v["product_name"], v["version"], v["representation"], v["task"],
+                   product_type=v["product_type"], variant=v["variant"], task_type=v["task_type"])
+
+    def candidate_names(self, profiles):
+        """Names to look for: the project's product name templates first
+        (e.g. {productType}{Task}{Variant}), then the name IngestDesktop gave it."""
+        from logic.product_names import expected_names
+        out = []
+        if self.product_type and self.variant:
+            out = expected_names(self.product_type, self.variant, self.task, self.task_type, profiles)
+        if self.product_name and self.product_name.lower() not in [n.lower() for n in out]:
+            out.append(self.product_name)
+        return out
 
 
 def _safe_list(it):
@@ -140,6 +168,14 @@ class IngestChecker:
         product_ids = sorted({p["id"] for p in products})
         versions = _safe_list(api.get_versions(project, product_ids=product_ids)) if product_ids else []
         self.folders = folders
+        self.profiles = None  # the project's product name templates (anatomy)
+        getter = getattr(api, "get_project_settings", None)
+        if getter is not None:
+            try:
+                from logic.product_names import profiles_from_settings
+                self.profiles = profiles_from_settings(getter(project))
+            except Exception as e:
+                self.log("warning", f"Cannot read the product name templates of {project}: {e}")
         self.products_by_folder = _group(products, "folderId")
         self.versions_by_product = _group(versions, "productId")
         self._repres_by_version = None
@@ -165,11 +201,25 @@ class IngestChecker:
         folder = self.folders.get(row.folder_path)
         if not folder:
             return f"Failed: AYON Folder {row.folder_path} not found", None, None, None
-        name = row.product_name.lower()
-        product = next((p for p in self.products_by_folder.get(folder["id"], [])
-                        if (p.get("name") or "").lower() == name), None)
+        products = self.products_by_folder.get(folder["id"], [])
+        by_name = {}
+        for p in products:
+            by_name.setdefault((p.get("name") or "").lower(), p)
+        names = row.candidate_names(getattr(self, "profiles", None))
+        product = next((by_name[n.lower()] for n in names if n.lower() in by_name), None)
+        if not product and row.product_type and row.variant:
+            # any product of the type whose name reads back as this variant (and task)
+            from logic.product_names import variant_from_name
+            for p in products:
+                ptype = p.get("productType") or p.get("type") or ""
+                if ptype.lower() == row.product_type.lower() and variant_from_name(
+                        p.get("name") or "", ptype, row.task, row.task_type,
+                        getattr(self, "profiles", None)).lower() == row.variant.lower():
+                    product = p
+                    break
         if not product:
-            return f'Failed: Product name "{row.product_name}" not found', folder, None, None
+            shown = " / ".join(f'"{n}"' for n in names) or f'"{row.product_name}"'
+            return f"Failed: Product name {shown} not found", folder, None, None
         target = normalize_version(row.version)
         version = next((v for v in self.versions_by_product.get(product["id"], [])
                         if normalize_version(v.get("version")) == target), None)

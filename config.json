@@ -6,12 +6,16 @@
         "detect_sequences": true,
         "version_collision": "lowest",
         "create_ingest_report": true,
+        "report_show_times": false,
+        "report_check_messages": true,
+        "report_page_size": "Continuous",
+        "report_orientation": "Landscape",
         "timezone_offset_a": "+00:00",
         "timezone_offset_b": "+00:00",
         "play_sounds": false
     },
     "AYON": {
-        "ayon_project": "BCV_069_DB",
+        "ayon_project": "BCV_000_Playground",
         "product_name": "{product_type}{task_name}{variant}",
         "product_name_camel": true,
         "duplicate_identity": "{ayon_folder_path}{product_type}{task_name}{variant}{version}{repre}",
@@ -29,7 +33,43 @@
         "set_task_status_after_check": true,
         "set_neighbour_status_after_check": false,
         "neighbour_task_name": "comp",
-        "neighbour_task_status": "Ready to start"
+        "neighbour_task_status": "Ready to start",
+        "entity_templates": [
+            {
+                "name": "comp-mm-ccat",
+                "scope": "studio",
+                "tasks": [
+                    {
+                        "name": "comp",
+                        "type": "Compositing"
+                    },
+                    {
+                        "name": "ccat",
+                        "type": "Compositing"
+                    },
+                    {
+                        "name": "mm",
+                        "type": "Matchmoving"
+                    }
+                ],
+                "folders": []
+            },
+            {
+                "name": "comp-lgt",
+                "scope": "studio",
+                "tasks": [
+                    {
+                        "name": "comp",
+                        "type": "Compositing"
+                    },
+                    {
+                        "name": "lgt",
+                        "type": "Lighting"
+                    }
+                ],
+                "folders": []
+            }
+        ]
     },
     "AYON Items": {
         "ayon_item_task_type_priority": "Compositing Editing",
@@ -81,9 +121,9 @@
         "guess_exclude_paths": "/shots/test01",
         "guess_task_on": true,
         "guess_task_mode": "name",
-        "guess_task_values": "comp",
+        "guess_task_values": "lgt",
         "guess_variant_on": true,
-        "guess_variant_mode": "parsed"
+        "guess_variant_mode": "pick"
     },
     "CSV": {
         "csv_delimiter": ",",
@@ -108,6 +148,7 @@
         "cmd_videos": "{ffmpeg} -ss {metadata.seq_thumbnail_time} -i \"{filename}\" -vframes 1 -vf \"scale=if(gte(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,iw)\\,-4):if(lt(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,ih)\\,-4)\" -y \"{prefs_thumb_path}\"",
         "cmd_sequences": "{ffmpeg} -i \"{metadata.seq_thumbnail_path}\" -vf \"scale=if(gte(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,iw)\\,-4):if(lt(iw\\,ih)\\,min({prefs_highres_thumb_size}\\,ih)\\,-4)\" -y \"{prefs_thumb_path}\"",
         "deadline_poll_enabled": true,
+        "deadline_publish_farm_check": true,
         "deadline_poll_seconds": 30,
         "rescan_after_conversions": true,
         "timeout_enabled": true,
@@ -130,7 +171,7 @@
         "default_columns": 2,
         "default_text_size": 27,
         "default_thumb_size": 1024,
-        "label_allowed_chars": "^[a-zA-Z_0-9-]$",
+        "label_allowed_chars": "^[a-zA-Z_0-9_-]+$",
         "disable_inline_video": false,
         "edge_swipe_panels": false,
         "drawing_cache_location": "relative to source folder",
@@ -250,7 +291,7 @@
                     "Variant": "{variant_parsed}",
                     "CamelCase": true,
                     "Representation": "exr",
-                    "Colorspace": "ACEScg",
+                    "Colorspace": "ACES - ACEScg",
                     "Tags": "passing",
                     "FPS": 25.0,
                     "FPS Override": true,
@@ -263,7 +304,7 @@
                     "Convert Thumbnail Command": "",
                     "Thumbnail Use Super Preset": true,
                     "Convert Review": true,
-                    "Review Location": "Relative to Source Folder",
+                    "Review Location": "Same as File",
                     "Review Path": "_reviews",
                     "Review Suffix": "_review",
                     "Review Format": ".mp4",
@@ -368,7 +409,7 @@
         "group_do_not_export_missing_repres": true,
         "group_definitions": [
             {
-                "name": "Group 1",
+                "name": "CGrenderGroup",
                 "enabled": true,
                 "task_types": "Lighting",
                 "task_names": "lgt",

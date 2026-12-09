@@ -202,13 +202,18 @@ def pick_task(tasks, rule):
     return tasks[0]
 
 
-def variant_of_product(product):
-    """'renderMain' with type 'render' -> 'Main' (as the AYON panel does)."""
-    name, ptype = product.get("name") or "", product.get("type") or ""
-    return name[len(ptype):] if ptype and name.startswith(ptype) else name
+def variant_of_product(product, task=None, profiles=None):
+    """'renderMain' with type 'render' -> 'Main'. The project's product name templates
+    (logic/product_names.py) say whether the task is part of the name too:
+    '{productType}{Task}{Variant}' makes 'renderLgtUtils' -> 'Utils'."""
+    from logic.product_names import variant_from_name
+    task = task or {}
+    return variant_from_name(product.get("name") or "", product.get("type") or "",
+                             task.get("name") or product.get("task_name") or "",
+                             task.get("type") or "", profiles)
 
 
-def task_variants(products, task):
+def task_variants(products, task, profiles=None):
     """Variants of the products published under this task (sorted, unique)."""
     if not task:
         return []
@@ -216,7 +221,7 @@ def task_variants(products, task):
     out = set()
     for p in products or []:
         if (tid and str(p.get("task_id") or "") == tid) or (tname and (p.get("task_name") or "").lower() == tname):
-            v = variant_of_product(p)
+            v = variant_of_product(p, task, profiles)
             if v:
                 out.add(v)
     return sorted(out, key=str.lower)
@@ -253,8 +258,83 @@ def pick_variant(item, rule, existing=None, model=None):
     if rule.variant_mode == "user":
         return (getattr(rule, "variant_value", "") or "").strip() or getattr(item, "variant_user", "") or parsed
     if rule.variant_mode == "pick" and existing:
-        return max(existing, key=lambda v: SequenceMatcher(None, v.lower(), parsed.lower()).ratio())
+        scores = variant_scores(item, existing, parsed)
+        return max(existing, key=lambda v: (scores[v], v.lower()))
     return parsed
+
+
+# -- the most probable variant out of the ones published under the task ---------------
+def item_words(item):
+    """Lower-case words of the item's file name, label and last folders, e.g.
+    '.../explosion/DB_066C_0030_lgt_explosion_v48_utilities.####.exr' -> [..., 'utilities', 'explosion']."""
+    words = []
+    fp = getattr(item, "file_path", "") or ""
+    texts = [source_text(item, "file"), getattr(item, "label", "") or ""]
+    texts += split_groups(os.path.dirname(fp), "path")[-3:]
+    for t in texts:
+        for w in split_groups(t, "file"):
+            w = w.lower()
+            if w and w not in words:
+                words.append(w)
+    return words
+
+
+def _word_score(vw, w):
+    """How well one variant word matches one word of the item (0..1)."""
+    if vw == w:
+        return 1.0
+    n = 0
+    for a, b in zip(vw, w):
+        if a != b:
+            break
+        n += 1
+    if n >= 3 and n >= 0.6 * min(len(vw), len(w)):  # 'utils' ~ 'utilities', 'bg' too short
+        return 0.8
+    if len(vw) >= 3 and vw in w:
+        return 0.7
+    return 0.5 * SequenceMatcher(None, vw, w).ratio()
+
+
+def variant_scores(item, variants, parsed=""):
+    """{variant: 0..1}: how well each variant fits the item's file name and path parts.
+    Every word of the variant ('LgtUtils' -> lgt, utils) is looked for in the item's words;
+    the item's parsed variant breaks ties."""
+    words = item_words(item)
+    parsed = (parsed or "").lower()
+    out = {}
+    for v in variants:
+        vws = [w.lower() for w in split_groups(v, "file")] or [v.lower()]
+        fit = sum(max((_word_score(vw, w) for w in words), default=0.0) for vw in vws) / len(vws)
+        tie = SequenceMatcher(None, v.lower(), parsed).ratio() if parsed else 0.0
+        out[v] = round(fit + 0.05 * tie, 4)
+    return out
+
+
+def spread_variants(rows):
+    """Choose a variant per row; rows of the same AYON folder + task + version are
+    most likely different variants, so each gets its own while there are enough.
+
+    rows: [(row_id, key, {variant: score}, fixed)] - key = (folder, task, version);
+    fixed = the variant a row already has by hand (kept, and not given to others).
+    Returns {row_id: variant} for the rows that are not fixed.
+    """
+    groups = {}
+    for row in rows:
+        groups.setdefault(row[1], []).append(row)
+    out = {}
+    for members in groups.values():
+        used = {f for _, _, _, f in members if f}
+        free = [(rid, scores) for rid, _, scores, f in members if not f]
+        pairs = sorted(((-sc, rid, v) for rid, scores in free for v, sc in scores.items()),
+                       key=lambda p: (p[0], str(p[1]), p[2].lower()))
+        for neg, rid, v in pairs:  # best fits first, one variant per row
+            if rid not in out and v not in used:
+                out[rid] = v
+                used.add(v)
+        for rid, scores in free:   # more rows than variants: the best fit, even if taken
+            if rid not in out and scores:
+                out[rid] = max(scores, key=lambda v: (scores[v], v.lower()))
+    return out
 
 
 # -- learning from the artist's picks -------------------------------------------------

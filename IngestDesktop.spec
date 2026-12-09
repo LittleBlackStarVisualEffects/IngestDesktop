@@ -5,7 +5,12 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('gui/style.qss', 'gui'), ('gui/icons', 'gui/icons')],
+    datas=[('gui/style.qss', 'gui'), ('gui/icons', 'gui/icons'),
+           # the farm Ingest Check job: copied as source files next to each Deadline batch
+           ('farm/ingest_check_job.py', 'farm')]
+          + [('logic/' + m, 'logic') for m in ('settings.py', 'schema.py', 'studio_defaults.py',
+                                                 'ingest_check.py', 'ingest_finish.py', 'product_names.py',
+                                                 'report_layout.py', 'report_pdf.py')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

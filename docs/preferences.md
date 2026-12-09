@@ -13,7 +13,11 @@ Level: **basic** = artists, **advanced** = power users, **studio** = pipeline TD
 | Age Calculation Source | `age_source` | basic | `Modification Date` | Which file date the Age filter uses. |
 | Sequence Detection | `detect_sequences` | basic | `True` | Group numbered images (shot.1001.exr, shot.1002.exr...) into one sequence item. |
 | Version Collision | `version_collision` | basic | `lowest` | When a version already exists in AYON: fail = refuse to publish it and mark it orange in the spreadsheet; lowest = change it to the lowest version that is still free. |
-| Create Ingest Report | `create_ingest_report` | basic | `True` | After publishing, create a PDF report (A4 landscape) of what was ingested, in the Ingest Log Folder. |
+| Create Ingest Report | `create_ingest_report` | basic | `True` | After publishing, create a PDF report of what was ingested, in the Ingest Log Folder. A row is never split over two pages. |
+| Report: Local and Client Times | `report_show_times` | advanced | `True` | Show the local time (offset A) and the client time (offset B) at the top of the Ingest Report. |
+| Report: Check Messages | `report_check_messages` | advanced | `True` | For rows with a failed Error or Warning check, write the check messages in red / orange under the row, just above the row divider. |
+| Report: Page Size | `report_page_size` | advanced | `A4` | A4, Letter, or Continuous (one long page as tall as the report; its width follows the A4 orientation below). |
+| Report: Orientation | `report_orientation` | advanced | `Landscape` | Landscape or Portrait pages. For Continuous, this sets the page width (A4 landscape or portrait width). |
 | Timezone Offset A | `timezone_offset_a` | advanced | `+00:00` | Your UTC offset (e.g. +01:00), shown in the Ingest Report. |
 | Timezone Offset B | `timezone_offset_b` | advanced | `+00:00` | The client's UTC offset (e.g. -08:00), shown in the Ingest Report. |
 | Sounds | `play_sounds` | basic | `False` | Play a system sound when confirmation dialogs appear (settings saved, preset saved, export, ingest finished). Off also silences the Windows beep when you click outside an open dialog. |
@@ -131,6 +135,7 @@ Level: **basic** = artists, **advanced** = power users, **studio** = pipeline TD
 | Videos: Thumbnail Command | `cmd_videos` | studio | `(see config)` | Command that creates the thumbnail of a video. Tokens in {curly braces} are replaced per item - the 'All Tokens' spreadsheet column lists every token with its value. |
 | Sequences: Thumbnail Command | `cmd_sequences` | studio | `(see config)` | Command that creates the thumbnail of a sequence. Tokens in {curly braces} are replaced per item - the 'All Tokens' spreadsheet column lists every token with its value. |
 | Check the farm | `deadline_poll_enabled` | advanced | `True` | While reviews are on Deadline, check every few seconds whether they are done: a review file that exists and stopped growing is Done, a job Deadline reports as Failed is Failed. The views refresh by themselves. |
+| Ingest Check on the farm | `deadline_publish_farm_check` | advanced | `True` | Publish Ayon Deadline: add a last job to the batch that runs the Ingest Check, sets the AYON statuses and writes the PDF report when the publish jobs have finished - so IngestDesktop can be closed after submitting. Off: IngestDesktop checks when the batch has finished (it must stay open). |
 | Check every (seconds) | `deadline_poll_seconds` | advanced | `30` | How often the farm is checked while reviews are on Deadline. |
 | Rescan after conversions | `rescan_after_conversions` | advanced | `True` | When the Conversion Queue has made new reviews, rescan the source folder (as Rescan does), so the new review movies are paired with their footage and shown. |
 | Timeout | `timeout_enabled` | studio | `True` | Cancel a conversion (and a metadata read) that runs longer than Timeout seconds. Off: no limit. |
@@ -162,7 +167,7 @@ Level: **basic** = artists, **advanced** = power users, **studio** = pipeline TD
 | Default Columns | `default_columns` | basic | `3` | Number of columns of the main view after a scan. |
 | Default Text Size | `default_text_size` | basic | `25` | Label font size in the main view after a scan. |
 | Default Thumbnail Size | `default_thumb_size` | basic | `1024` | Thumbnail size in the main view after a scan. |
-| Allowed Label Characters | `label_allowed_chars` | studio | `^[a-zA-Z_0-9-]+$` | Regex a label must match, e.g. ^[a-zA-Z_0-9-]+$. Checked when you finish typing a label or run a label command; a label that doesn't match is not used and the log says why. Empty = no check. Turns red when it is not a valid regex. |
+| Allowed Label Characters | `label_allowed_chars` | studio | `^[a-zA-Z_0-9_-]+$` | Regex a label must match, e.g. ^[a-zA-Z_0-9_-]+$. Checked when you finish typing a label or run a label command; a label that doesn't match is not used and the log says why. Empty = no check. Turns red when it is not a valid regex. |
 | Inline Video Player | `disable_inline_video` | basic | `False` | Never play videos inside the app; always open them in the system player. |
 | Edge Swipe | `edge_swipe_panels` | basic | `False` | Move the mouse quickly out over the left, right or bottom edge of the window to hide or show the AYON, file or spreadsheet panel. A movement that carries on to another screen doesn't count. Off by default. |
 | Drawing Cache Location | `drawing_cache_location` | advanced | `relative to source folder` | Where drawings made on thumbnails are stored. |
@@ -192,6 +197,17 @@ Level: **basic** = artists, **advanced** = power users, **studio** = pipeline TD
 | --- | --- | --- | --- | --- |
 | Group by | `group_by` | studio | `(see config)` | Items with the same result of this template are one group: published together as one AYON version with several representations. Tokens in {curly braces} are replaced per item - the 'All Tokens' spreadsheet column lists every token with its value. |
 | Do not export items in group with missing Representations | `group_do_not_export_missing_repres` | studio | `True` | Skip a whole group on export when a representation its group definition requires is missing. |
+
+## AYON
+
+| Setting | Key | Level | Default | What it does |
+| --- | --- | --- | --- | --- |
+| Entity Templates | `entity_templates` | studio | `(see config)` | Reusable sets of folders and tasks for AYON panel > Create (studio-wide, or for one AYON project). Made with "Create Entity Template from Folder", edited in "Manage Entity Templates". |
+
+## Grouping
+
+| Setting | Key | Level | Default | What it does |
+| --- | --- | --- | --- | --- |
 | Group Definitions | `group_definitions` | studio | `(see config)` | Rules for the representations each group must or may have (Grouping tab). |
 | Review File Extensions | `review_extensions` | advanced | `.mp4` | Movie file extensions that count as reviews, space separated (e.g. .mp4 .mov). A movie is a review only when its group also has footage (an image sequence or still), or when it is paired by name with footage - a movie on its own is normal footage. A group definition's Review Repre overrides this list for its group. |
 
@@ -210,6 +226,12 @@ Level: **basic** = artists, **advanced** = power users, **studio** = pipeline TD
 | Machine Limit | `deadline_machine_limit` | studio | `1` | How many machines may work on one job at once (0 = no limit). |
 | Primary Pool | `deadline_pool` | studio | `` | Deadline primary pool. |
 | Priority | `deadline_priority` | studio | `50` | Job priority (0-100, higher first). |
+| Publish: AYON Console on the farm | `deadline_publish_console` | studio | `` | ayon_console.exe as the farm machines see it, for 'Publish Ayon Deadline'. Empty = the AYON Console Path of this computer. |
+| Publish: CSV Folder | `deadline_publish_csv_folder` | studio | `` | Shared folder for the group CSV files of 'Publish Ayon Deadline' (farm machines must reach it; a sub-folder per project is made). Empty = next to the Ingest Log. ${VARIABLE} is replaced by the environment variable, e.g. ${USERNAME}. |
+| Publish: Group | `deadline_publish_group` | studio | `` | Deadline group of the publish jobs. Empty = the Group above. |
+| Publish: pass credentials | `deadline_publish_pass_ftrack` | studio | `True` | Give the publish jobs AYON_USERNAME / AYON_API_KEY and FTRACK_SERVER / FTRACK_API_USER / FTRACK_API_KEY as job environment variables, so ayon_console on the farm is logged in (as SubmissionHelper does). On by default; note that Deadline shows them to anyone who can open the job's properties - switch it off when the farm machines are logged in to AYON (and have Ftrack set up) themselves. AYON_SERVER_URL and AYON_HEADLESS_MODE=1 are always passed. |
+| Publish: timeout (minutes) | `deadline_publish_timeout` | studio | `60` | A publish job still running after this many minutes fails (Deadline task timeout), so a stuck publish does not render forever. 0 = no timeout. |
+| Publish: Primary Pool | `deadline_publish_pool` | studio | `` | Deadline pool of the publish jobs. Empty = the Primary Pool above. |
 | Secondary Pool | `deadline_secondary_pool` | studio | `` | Deadline secondary pool. |
 | FFmpeg Path | `ffmpeg_path` | studio | `ffmpeg.exe` | ffmpeg executable. Token: {ffmpeg} |
 | FFprobe Path | `ffprobe_path` | studio | `ffprobe.exe` | ffprobe executable (reads video metadata). Token: {ffprobe} |

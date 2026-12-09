@@ -41,7 +41,11 @@ from gui.window.selection import SelectionMixin
 from gui.window.ayon import AyonMixin
 
 
-class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, PublishMixin,
+from gui.window.entities import EntityMixin
+from gui.window.publish_deadline import PublishDeadlineMixin
+
+
+class MainWindow(EntityMixin, PublishDeadlineMixin, ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, PublishMixin,
                  SelectionMixin, AyonMixin, QMainWindow):
     log_signal = Signal(str, str) # (message, level)
 
@@ -160,6 +164,8 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         
         # 2. Left Panel (AYON)
         self.ayon_panel = AyonPanel(self)
+        self.ayon_panel.name_profiles_getter = lambda: self.ayon.get_product_name_profiles(
+            self.ayon_panel.combo_project.currentText())
         self.ayon_panel.project_changed.connect(self._on_project_changed)
         self.ayon_panel.task_selected.connect(self._on_ayon_task_selected)
         self.ayon_panel.product_double_clicked.connect(self._on_ayon_product_selected)
@@ -178,6 +184,12 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.ayon_panel.get_task_repre_requested.connect(self._on_get_task_repre)
         self.ayon_panel.get_product_repre_requested.connect(self._on_get_product_repre)
         self.ayon_panel.get_repre_repre_requested.connect(self._on_get_repre_repre)
+        # Create: folders, tasks, entity templates (gui/window/entities.py)
+        self.ayon_panel.add_folders_requested.connect(self._on_add_folders)
+        self.ayon_panel.add_tasks_requested.connect(self._on_add_tasks)
+        self.ayon_panel.apply_template_requested.connect(self._on_apply_template)
+        self.ayon_panel.create_template_requested.connect(self._on_create_template)
+        self.ayon_panel.manage_templates_requested.connect(self._on_manage_templates)
         self.h_splitter.addWidget(self.ayon_panel)
 
         # 3. Center Area (Thumbnails + Spreadsheet)
@@ -293,6 +305,16 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
         self.btn_publish_local.setMinimumHeight(50)
         self.btn_publish_local.clicked.connect(self.perform_publish_local)
         ingest_row_layout.addWidget(self.btn_publish_local, 1)
+
+        self.btn_publish_ayon_deadline = QPushButton("Publish Ayon Deadline")
+        self.btn_publish_ayon_deadline.setObjectName("IngestButton")
+        self.btn_publish_ayon_deadline.setMinimumHeight(50)
+        self.btn_publish_ayon_deadline.setToolTip(
+            "Publish like Publish Ayon Local, but on Deadline: the CSV is split by group and every group "
+            "is published by its own Traypublisher job, all jobs in one Deadline batch. When the batch "
+            "has finished, the Ingest Check and the PDF report run.")
+        self.btn_publish_ayon_deadline.clicked.connect(lambda: self.perform_publish_ayon_deadline())
+        ingest_row_layout.addWidget(self.btn_publish_ayon_deadline, 1)
 
         self.btn_publish_deadline = QPushButton("Process Reviews on Deadline")
         self.btn_publish_deadline.setObjectName("IngestButton")
@@ -569,6 +591,7 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
             self.top_bar.hide()
             self.btn_export_csv.hide()
             self.btn_publish_local.hide()
+            self.btn_publish_ayon_deadline.hide()
             self.btn_publish_deadline.hide()
             
             if source == "thumbs":
@@ -588,6 +611,7 @@ class MainWindow(ProjectMixin, SettingsMixin, ScanMixin, ConversionMixin, Publis
             self.top_bar.show()
             self.btn_export_csv.show()
             self.btn_publish_local.show()
+            self.btn_publish_ayon_deadline.show()
             self.btn_publish_deadline.show()
             
             self.thumb_area.btn_maximize.setText("Maximize")

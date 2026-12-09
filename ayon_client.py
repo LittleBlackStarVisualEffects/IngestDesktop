@@ -78,7 +78,7 @@ class AyonClient:
             # Get all tasks
             tasks = list(ayon_api.get_tasks(
                 project_name,
-                fields=["id", "name", "type", "label", "status", "folderId", "assignees", "thumbnailId"]
+                fields=["id", "name", "type", "label", "status", "folderId", "assignees", "thumbnailId", "attrib"]
             ))
             
             # Organize into a map by ID for easy lookup
@@ -133,6 +133,69 @@ class AyonClient:
         except Exception as e:
             self.log.error(f"Error fetching versions for folders {folder_ids}: {e}")
             return {}
+
+    def get_project_attribs(self, project_name, max_age=60.0):
+        """{"attrib": {...}} of the project (all its attributes, custom ones too), cached
+        for a minute. None when not connected or on error."""
+        import time
+        cache = self.__dict__.setdefault("_project_attribs", {})
+        hit = cache.get(project_name)
+        if hit and time.time() - hit[0] < max_age:
+            return hit[1]
+        if not self.is_connected or not project_name:
+            return None
+        try:
+            proj = ayon_api.get_project(project_name, fields=["attrib"]) or {}
+            out = {"attrib": dict(proj.get("attrib") or {})}
+        except Exception as e:
+            self.log.warning(f"Cannot read the attributes of project {project_name}: {e}")
+            out = None
+        cache[project_name] = (time.time(), out)
+        return out
+
+    def get_publish_context(self, project_name, max_age=60.0):
+        """What is needed to work out where AYON publishes (logic/ayon_anatomy.py): the
+        project anatomy ("config": roots + templates), its code and task type short
+        names, and the publish template name profiles. Cached for a minute; None on error."""
+        import time
+        cache = self.__dict__.setdefault("_publish_ctx", {})
+        hit = cache.get(project_name)
+        if hit and time.time() - hit[0] < max_age:
+            return hit[1]
+        if not self.is_connected or not project_name:
+            return None
+        out = None
+        try:
+            from logic.ayon_anatomy import template_name_profiles
+            proj = ayon_api.get_project(project_name) or {}
+            try:
+                settings = ayon_api.get_project_settings(project_name)
+            except Exception:
+                settings = {}
+            out = {"config": proj.get("config") or {}, "code": proj.get("code") or "",
+                   "task_short": {t.get("name"): t.get("shortName") or "" for t in proj.get("taskTypes") or []},
+                   "template_profiles": template_name_profiles(settings)}
+        except Exception as e:
+            self.log.warning(f"Cannot read the anatomy of project {project_name}: {e}")
+        cache[project_name] = (time.time(), out)
+        return out
+
+    def get_product_name_profiles(self, project_name):
+        """The project's product name templates (core settings), cached per project.
+        None when they cannot be read (logic/product_names.py then guesses)."""
+        cache = self.__dict__.setdefault("_name_profiles", {})
+        if project_name in cache:
+            return cache[project_name]
+        if not self.is_connected or not project_name:
+            return None
+        from logic.product_names import profiles_from_settings
+        profiles = None
+        try:
+            profiles = profiles_from_settings(ayon_api.get_project_settings(project_name))
+        except Exception as e:
+            self.log.warning(f"Cannot read product name profiles of {project_name}: {e}")
+        cache[project_name] = profiles
+        return profiles
 
     def get_products_for_folder(self, project_name, folder_id):
         """Get all products and their latest versions for a folder."""

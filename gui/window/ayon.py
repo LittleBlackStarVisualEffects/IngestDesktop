@@ -62,6 +62,9 @@ class AyonMixin:
     def refresh_ayon_async(self, reconnect=False):
         """Asynchronously connect and refresh AYON projects list."""
         if hasattr(self, "_conn_thread") and self._conn_thread.isRunning():
+            # a refresh is running: run once more when it is done (it may have read
+            # AYON before the change that asked for this refresh)
+            self._ayon_refresh_again = True
             return
             
         # Clear "not available" states so we can retry them
@@ -127,6 +130,9 @@ class AyonMixin:
 
     def _on_ayon_refreshed(self, is_connected, projects):
         """Called when project list refresh is done."""
+        if getattr(self, "_ayon_refresh_again", False):
+            self._ayon_refresh_again = False
+            self._later(self.refresh_ayon_async)
         self.ayon_panel.set_connection_status(is_connected, self.ayon.server_url)
         
         # Block signals to avoid feedback loop when setting project list
@@ -149,6 +155,8 @@ class AyonMixin:
         """Asynchronously fetch folder hierarchy for a specific project."""
         if hasattr(self, "_last_fetched_project") and self._last_fetched_project == project_name:
             if hasattr(self, "_hier_thread") and self._hier_thread.isRunning():
+                # it may have read AYON before the change that asked for this: read again after
+                self._hier_again = project_name
                 return
         self._last_fetched_project = project_name
         
@@ -185,7 +193,23 @@ class AyonMixin:
         self._hier_thread.finished.connect(self._restore_ayon_selection)
         self._hier_thread.finished.connect(self._refresh_ayon_panel_icons)
         self._hier_thread.finished.connect(self.trigger_ayon_thumbnail_downloads)
+        self._hier_thread.finished.connect(self._hierarchy_again)
         self._hier_thread.start()
+
+    def _hierarchy_again(self, *_):
+        project = getattr(self, "_hier_again", None)
+        self._hier_again = None
+        if project:
+            self._later(lambda: self.refresh_hierarchy_async(project))
+
+    def _later(self, fn):
+        """Run fn from the event loop - with a timer owned by the window, so it is dropped
+        when the window goes (a plain QTimer.singleShot would still call into it)."""
+        t = QTimer(self)
+        t.setSingleShot(True)
+        t.timeout.connect(fn)
+        t.timeout.connect(t.deleteLater)
+        t.start(0)
 
     def _restore_ayon_selection(self):
         folder = self.config.get("ayon_selected_folder")
@@ -193,7 +217,8 @@ class AyonMixin:
         if folder:
             self.ayon_panel.select_path(folder, task)
 
-    def _on_ayon_task_selected(self, folder_path, task_name, task_type, assignee="", task_data=None):
+    def _on_ayon_task_selected(self, folder_path, task_name, task_type, assignee="", task_data=None,
+                               run_checks=True):
         """Assign AYON path to selected items."""
         # Get selected rows robustly
         selection_model = self.spreadsheet.table.selectionModel()
@@ -234,6 +259,7 @@ class AyonMixin:
                 item.metadata["task_type"] = task_data.get("task_type") or task_data.get("type") or task_type
                 item.metadata["task_description"] = task_data.get("task_description") or task_data.get("description") or task_data.get("attrib", {}).get("description", "")
                 item.metadata["task_status"] = task_data.get("task_status") or task_data.get("status", "")
+            self._apply_ayon_attribs(item, folder_path, task_name)
             if hasattr(item, "remember_ayon_context"):
                 item.remember_ayon_context()
             
@@ -244,11 +270,15 @@ class AyonMixin:
         
         # Feedback
         self.log_message(f"Assigned '{ayon_path}' to {len(selected_rows)} items.")
+        if hasattr(self, "refresh_checks"):  # checks may use the AYON attributes
+            self.refresh_checks(log=False)
+        if run_checks and hasattr(self, "run_checks_after_assign"):
+            self.run_checks_after_assign()  # a window only when there is a problem
 
     def _on_ayon_product_selected(self, folder_path, task_name, task_type, variant, task_data=None):
         """Assign AYON path AND update label to variant for selected items."""
         # 1. Set the AYON path (reuse existing logic)
-        self._on_ayon_task_selected(folder_path, task_name, task_type, task_data=task_data)
+        self._on_ayon_task_selected(folder_path, task_name, task_type, task_data=task_data, run_checks=False)
         
         # 2. Update the labels for the same selected items
         # Re-fetching selection to be safe, though _on_ayon_task_selected doesn't clear it
@@ -278,6 +308,8 @@ class AyonMixin:
         start_idx = self.model.index(min(selected_rows), 2)
         end_idx = self.model.index(max(selected_rows), 2)
         self.model.dataChanged.emit(start_idx, end_idx)
+        if hasattr(self, "run_checks_after_assign"):
+            self.run_checks_after_assign()  # with the new label: a window only on a problem
         
         # Feedback
         self.log_message(f"Updated labels to '{variant}' for {len(selected_rows)} items.", "success")
@@ -980,6 +1012,10 @@ class AyonMixin:
             self._update_ayon_visuals()
         else:
             self.log_message("No automatic matches found.")
+        if hasattr(self, "refresh_checks"):  # checks may use the AYON attributes
+            self.refresh_checks(log=False)
+        if total and hasattr(self, "run_checks_after_assign"):
+            self.run_checks_after_assign()  # a window only when there is a problem
         if unmatched and not fuzzy:
             self.log_message(f"{sum(len(v) for v in unmatched.values())} item(s) have no exact AYON match - "
                              "try Guess Assign.", "info")
@@ -1026,6 +1062,7 @@ class AyonMixin:
         if item.ayon_path == ayon_path:
             if getattr(item, "ayon_assigned_by", "") != "user":
                 item.ayon_assigned_by = by  # same place, but now confirmed / matched exactly
+            self._apply_ayon_attribs(item, folder_path, t_name)  # the attributes may have changed
             return False
         item.ayon_assigned_by = by
         assignee = task.get("assignee")
@@ -1035,12 +1072,31 @@ class AyonMixin:
         item.ayon_task_name = t_name
         item.ayon_task_type = task.get("task_type") or task.get("type", "")
         item.ayon_task_assignee = assignee
+        self._apply_ayon_attribs(item, folder_path, t_name)
         return True
+
+    def _apply_ayon_attribs(self, item, folder_path, task_name):
+        """The attributes of the AYON folder and task (frameStart, fps, resolution...)
+        become key & value pairs of the item: ayon_folder_<name>, ayon_task_<name>."""
+        if not hasattr(item, "set_ayon_attribs"):
+            return
+        panel = getattr(self, "ayon_panel", None)
+        folder = panel.folder_by_path(folder_path) if panel is not None and hasattr(panel, "folder_by_path") else None
+        task = next((t for t in ((folder or {}).get("tasks") or [])
+                     if (t.get("name") or "").lower() == (task_name or "").lower()), None)
+        project = None
+        ayon = getattr(self, "ayon", None)
+        if ayon is not None and getattr(ayon, "is_connected", False) and hasattr(ayon, "get_project_attribs"):
+            try:
+                project = ayon.get_project_attribs(panel.combo_project.currentText() if panel is not None else "")
+            except Exception:
+                project = None
+        item.set_ayon_attribs(folder, task, project)
 
     def _fuzzy_assign(self, unmatched):
         """Guess Assign for the items without an exact AYON match (logic/guess_assign.py).
 
-        Every item gets one row in the "Guess AYON Folder and Task" window. Preference
+        Every item gets one row in the "Guess AYON Folder, Task, Variant" window. Preference
         auto_assign_fuzzy: Ask (the window) / Auto + Ask (clear winners are assigned first,
         the window shows the rest). The rules used are remembered in the config.
         Returns how many items were assigned."""
@@ -1074,7 +1130,14 @@ class AyonMixin:
                     return []
                 return self.ayon.get_products_for_folder(project, fid)
 
-            dlg = FuzzyAssignDialog(ask, folders, rule=rule, model=self.model, products_for=products_for, parent=self)
+            profiles = None
+            if getattr(self.ayon, "is_connected", False):
+                try:
+                    profiles = self.ayon.get_product_name_profiles(project)
+                except Exception:
+                    profiles = None
+            dlg = FuzzyAssignDialog(ask, folders, rule=rule, model=self.model, products_for=products_for,
+                                    parent=self, name_profiles=profiles)
             accepted = dlg.exec()
             self.config.update(dlg.rule.to_config())  # remember the rules for the next guess
             if accepted:

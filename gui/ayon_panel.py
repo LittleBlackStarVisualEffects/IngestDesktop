@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QPushButton, QTreeView,
                              QDialogButtonBox, QAbstractItemView, QCheckBox)
 from PySide6.QtGui import QStandardItemModel, QStandardItem, QIcon, QColor, QFont, QAction, QPixmap, QPainter
 from PySide6.QtCore import Signal, Qt, QSortFilterProxyModel, QEvent
+from gui.qt_compat import refilter
 
 class AyonFilterProxy(QSortFilterProxyModel):
     def __init__(self, parent=None):
@@ -13,12 +14,12 @@ class AyonFilterProxy(QSortFilterProxyModel):
 
     def setAssignedOnly(self, enabled):
         self._assigned_only = enabled
-        self.invalidateFilter()
+        refilter(self)
 
     def setAssignedPaths(self, paths):
         self._assigned_paths = set(paths)
         if self._assigned_only:
-            self.invalidateFilter()
+            refilter(self)
 
     def filterAcceptsRow(self, source_row, source_parent):
         # 1. Check Assigned Only Filter
@@ -240,6 +241,12 @@ class AyonPanel(QWidget):
     get_task_repre_requested = Signal(dict) # task dict
     get_product_repre_requested = Signal(dict) # product dict
     get_repre_repre_requested = Signal(dict) # repre dict
+    # Adding folders / tasks and entity templates (gui/window/entities.py)
+    add_folders_requested = Signal(str)        # parent folder path ("" = project root)
+    add_tasks_requested = Signal(str)          # folder path
+    apply_template_requested = Signal(str)     # folder path ("" = project root)
+    create_template_requested = Signal(dict)   # hierarchy folder (with children / tasks)
+    manage_templates_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -267,9 +274,24 @@ class AyonPanel(QWidget):
         self.btn_fuzzy.setStyleSheet("font-weight: normal;")
         self.btn_fuzzy.clicked.connect(self.fuzzy_assign_requested.emit)
 
+        # Create: folders, tasks and entity templates (in ftrack when it is set up, else AYON)
+        self.btn_create = QPushButton("Create")
+        self.btn_create.setToolTip("Add folders (one, or a numbered sequence) and tasks to the AYON project, "
+                                   "and use entity templates. Created in ftrack when ftrack is set up and "
+                                   "reachable (the sync brings them to AYON), else in AYON directly. "
+                                   "Right-click a folder for more.")
+        create_menu = QMenu(self.btn_create)
+        create_menu.addAction("Add Folder(s)...", lambda: self.add_folders_requested.emit(self.current_folder_path()))
+        create_menu.addAction("Add Task(s)...", lambda: self.add_tasks_requested.emit(self.current_folder_path()))
+        create_menu.addSeparator()
+        create_menu.addAction("Apply Entity Template...", lambda: self.apply_template_requested.emit(self.current_folder_path()))
+        create_menu.addAction("Manage Entity Templates...", self.manage_templates_requested.emit)
+        self.btn_create.setMenu(create_menu)
+
         btn_layout.addWidget(self.btn_refresh)
         btn_layout.addWidget(self.btn_auto)
         btn_layout.addWidget(self.btn_fuzzy)
+        btn_layout.addWidget(self.btn_create)
 
         # Search Controls
         search_layout = QHBoxLayout()
@@ -527,7 +549,32 @@ class AyonPanel(QWidget):
 
         _recurse(self.model.invisibleRootItem())
 
+    def current_folder_path(self):
+        """Path of the selected folder (a task: its folder), "" when none is selected."""
+        idx = self.tree.currentIndex()
+        if not idx.isValid() or not self.tree.selectionModel().isSelected(idx):
+            return ""
+        src = self.proxy.mapToSource(idx)
+        item = self.model.itemFromIndex(self.model.index(src.row(), 0, src.parent()))
+        data = (item.data(Qt.UserRole) if item else None) or {}
+        return ((data.get("folder_path") if "folderId" in data else data.get("path")) or "").strip("/")
+
+    def folder_by_path(self, path):
+        """The hierarchy folder dict (with children / tasks) of a path, or None."""
+        path = (path or "").strip("/")
+
+        def walk(folders):
+            for f in folders or []:
+                if (f.get("path") or "").strip("/") == path:
+                    return f
+                hit = walk(f.get("children"))
+                if hit:
+                    return hit
+            return None
+        return walk(getattr(self, "root_folders", None))
+
     def set_hierarchy(self, root_folders):
+        self.root_folders = list(root_folders or [])  # for Create (existing folders, templates)
         expanded_paths, collapsed_paths = self.get_folder_expansion_state()
 
         self.model.removeRows(0, self.model.rowCount())
@@ -541,6 +588,7 @@ class AyonPanel(QWidget):
 
         if collapsed_paths or expanded_paths:
             self.restore_folder_expansion_state(expanded_paths, collapsed_paths)
+        self._expand_if_assigned_only()
 
     def set_connection_status(self, is_connected, server_url=""):
         if is_connected:
@@ -742,11 +790,6 @@ class AyonPanel(QWidget):
         name = name_item.text()
         product_type = type_item.text()
         
-        # Calculate variant: left-strip product type from name
-        variant = name
-        if name.startswith(product_type):
-            variant = name[len(product_type):]
-            
         # Get currently selected task from the tree
         tree_selection = self.tree.selectionModel().selectedIndexes()
         if not tree_selection:
@@ -762,6 +805,17 @@ class AyonPanel(QWidget):
             folder_path = data.get('folder_path')
             task_name = data.get('name')
             task_type = data.get('type')
+            # Variant: the name read back with the project's product name templates
+            # ("renderLgtUtils" with {productType}{Task}{Variant} -> "Utils")
+            from logic.product_names import variant_from_name
+            profiles = None
+            getter = getattr(self, "name_profiles_getter", None)
+            if getter is not None:
+                try:
+                    profiles = getter()
+                except Exception:
+                    profiles = None
+            variant = variant_from_name(name, product_type, task_name, task_type, profiles)
             self.product_double_clicked.emit(folder_path, task_name, task_type, variant, data)
 
     def _on_selection_changed(self, selected, deselected):
@@ -1164,6 +1218,12 @@ class AyonPanel(QWidget):
                 _recurse_items(item)
                 
         _recurse_items(self.model.invisibleRootItem())
+        self._expand_if_assigned_only()
+
+    def _expand_if_assigned_only(self):
+        """Assigned Only shows just the assigned branches: always fully unfolded."""
+        if self.btn_assigned_only.isChecked():
+            self.tree.expandAll()
 
     def _on_header_context_menu(self, pos):
         """Context menu to toggle column visibility."""
@@ -1197,6 +1257,7 @@ class AyonPanel(QWidget):
     def _on_assigned_only_toggled(self, checked):
         self.proxy.setAssignedOnly(checked)
         self._on_search_changed() # Trigger expansion logic
+        self._expand_if_assigned_only()
 
     @staticmethod
     def _folders_under(item):
@@ -1326,6 +1387,15 @@ class AyonPanel(QWidget):
             get_folder_repres_action = QAction(hk.label("Get Folder Repre(s)", hk.GET_REPRE), self)
             get_folder_repres_action.triggered.connect(lambda checked=False, f_list=folder_list: self.get_folder_repres_requested.emit(f_list))
             menu.addAction(get_folder_repres_action)
+
+            # Create (gui/window/entities.py)
+            f_path = (data.get("path") or "").strip("/")
+            menu.addSeparator()
+            menu.addAction("Add Folder(s) Here...", lambda p=f_path: self.add_folders_requested.emit(p))
+            menu.addAction("Add Task(s)...", lambda p=f_path: self.add_tasks_requested.emit(p))
+            menu.addAction("Apply Entity Template...", lambda p=f_path: self.apply_template_requested.emit(p))
+            menu.addAction("Create Entity Template from Folder...",
+                           lambda p=f_path: self.create_template_requested.emit(self.folder_by_path(p) or data))
 
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 

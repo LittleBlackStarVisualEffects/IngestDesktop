@@ -205,10 +205,36 @@ class ImageItem:
                          "folder_description", "task_name", "task_type",
                          "task_description", "task_status")
 
+    AYON_ATTRIB_PREFIXES = ("ayon_folder_", "ayon_task_", "ayon_project_")
+
+    def set_ayon_attribs(self, folder=None, task=None, project=None):
+        """Copy the AYON attributes of the assigned folder and task (and of the project:
+        attributes such as client_name often exist only there) into the key & value
+        pairs: ayon_folder_frameStart, ayon_task_fps, ayon_project_client_name...
+        ({metadata.ayon_folder_frameStart} in checks). Earlier ones are removed first."""
+        for k in [k for k in self.metadata if k.startswith(self.AYON_ATTRIB_PREFIXES)]:
+            del self.metadata[k]
+        ctx = {k: v for k, v in (self.ayon_context or {}).items()
+               if not k.startswith(self.AYON_ATTRIB_PREFIXES)}
+        for prefix, entity in (("ayon_project_", project), ("ayon_folder_", folder), ("ayon_task_", task)):
+            for k, v in sorted(((entity or {}).get("attrib") or {}).items()):
+                if v is None or v == "" or isinstance(v, dict):
+                    continue
+                if isinstance(v, (list, tuple)):
+                    if not v:
+                        continue
+                    v = ", ".join(str(x) for x in v)
+                self.metadata[prefix + k] = v
+                ctx[prefix + k] = v
+        self.ayon_context = ctx
+
     def remember_ayon_context(self):
         """Snapshot the AYON values currently written into metadata by an assignment."""
+        attribs = {k: v for k, v in (self.ayon_context or {}).items()
+                   if k.startswith(self.AYON_ATTRIB_PREFIXES)}
         self.ayon_context = {k: self.metadata.get(k, "") for k in self.AYON_CONTEXT_KEYS
                              if self.metadata.get(k)}
+        self.ayon_context.update(attribs)
 
     def clear_ayon_assignment(self):
         """Remove the AYON assignment and fall back to values parsed from the file name."""
@@ -218,6 +244,8 @@ class ImageItem:
         self.ayon_task_assignee = ""
         self.ayon_assigned_by = ""
         self.ayon_context = {}
+        for k in [k for k in self.metadata if k.startswith(self.AYON_ATTRIB_PREFIXES)]:
+            del self.metadata[k]  # the AYON folder / task attributes
         if not self.parsed_tags:
             return  # unknown origin (e.g. old project file): leave metadata as it is
         for k in self.AYON_CONTEXT_KEYS:

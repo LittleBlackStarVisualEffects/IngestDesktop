@@ -9,6 +9,7 @@ dependencies = [
     "pyside6>=6.10.3",
     "pyyaml>=6.0.1",
     "keyring>=24",
+    "ftrack-python-api>=2.5",
 ]
 
 [dependency-groups]

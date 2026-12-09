@@ -449,6 +449,12 @@ class ConversionMixin:
         worker = self._deadline_worker
         prog = getattr(self, "_deadline_progress", None)
         if prog is not None:
+            # closing a QProgressDialog emits canceled(): disconnect first, or a finished
+            # submission is reported as canceled
+            try:
+                prog.canceled.disconnect()
+            except (RuntimeError, TypeError):
+                pass
             prog.close()
             prog.deleteLater()
             self._deadline_progress = None

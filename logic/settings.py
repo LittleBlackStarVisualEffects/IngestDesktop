@@ -102,6 +102,8 @@ INSTALL_KEYS = {
     "ftrack_api_key", "deadline_job_name", "deadline_department", "deadline_pool",
     "deadline_secondary_pool", "deadline_group", "deadline_priority", "deadline_machine_limit",
     "deadline_concurrent_tasks", "sessions_folder", "load_last_session", "allow_python_repl",
+    "deadline_publish_console", "deadline_publish_csv_folder", "deadline_publish_pool",
+    "deadline_publish_group", "deadline_publish_pass_ftrack", "deadline_publish_timeout",
 }
 
 # Credentials: kept in secrets.json only, never in install.json, config.json, presets

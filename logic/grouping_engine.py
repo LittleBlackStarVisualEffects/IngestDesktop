@@ -1,4 +1,5 @@
 import os
+import re
 from logic.settings import value
 import logging
 
@@ -88,8 +89,25 @@ def compute_group_key(item, template=None, settings=None):
 
 SOLO_PREFIX = "solo:"  # group key of an item that nothing identifying was parsed for
 
+def _item_task(item):
+    """(task name, task type) of an item, lower case: its AYON assignment first, then
+    the values parsed from the file name (items have no plain task_name attribute)."""
+    md = getattr(item, "metadata", None) or {}
+    name = (getattr(item, "ayon_task_name", "") or getattr(item, "task_name", "")
+            or md.get("task_name") or "")
+    ttype = (getattr(item, "ayon_task_type", "") or getattr(item, "task_type", "")
+             or md.get("task_type") or "")
+    return str(name).lower(), str(ttype).lower()
+
+
+def _words(text):
+    return {w.lower() for w in re.split(r"[\s,;]+", text or "") if w}
+
+
 def find_matching_group_def(group_items, group_defs):
-    """Find the first matching enabled group definition for a list of items in a group."""
+    """Find the first matching enabled group definition for a list of items in a group.
+    Task Type(s) / Task Name(s): space or comma separated; the item's AYON task (else
+    the task parsed from the file name) must be one of them - for any item of the group."""
     if not group_defs or not group_items:
         return None
 
@@ -97,25 +115,20 @@ def find_matching_group_def(group_items, group_defs):
         if not g_def.get("enabled", True):
             continue
 
-        task_types_str = g_def.get("task_types", "").strip()
-        task_names_str = g_def.get("task_names", "").strip()
+        allowed_types = _words(g_def.get("task_types", ""))
+        allowed_names = _words(g_def.get("task_names", ""))
 
         type_match = True
-        if task_types_str:
-            allowed_types = {t.lower() for t in task_types_str.split()}
+        if allowed_types:
             type_match = any(
-                (getattr(item, "task_type", "").lower() in allowed_types or 
-                 getattr(item, "product_type", "").lower() in allowed_types)
+                (_item_task(item)[1] in allowed_types or
+                 str(getattr(item, "product_type", "") or "").lower() in allowed_types)
                 for item in group_items
             )
 
         name_match = True
-        if task_names_str:
-            allowed_names = {n.lower() for n in task_names_str.split()}
-            name_match = any(
-                getattr(item, "task_name", "").lower() in allowed_names
-                for item in group_items
-            )
+        if allowed_names:
+            name_match = any(_item_task(item)[0] in allowed_names for item in group_items)
 
         if type_match and name_match:
             return g_def
