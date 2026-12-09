@@ -440,6 +440,8 @@ class SettingsMixin:
         self.update_preset_dropdown()
         # group keys, review inheritance and checks follow the new values
         self._update_grouping_and_inheritance()
+        if hasattr(self, "ensure_farm_poll"):
+            self.ensure_farm_poll()   # Deadline farm check: on / off, new interval
         
         self.csv_preview_model.refresh_config(self.config)
 

@@ -975,6 +975,22 @@ class PreferencesDialog(QDialog):
         self.deadline_concurrent_tasks.setValue(int(self.secrets.get("deadline_concurrent_tasks", 1)))
         self.deadline_form.addRow("Concurrent Tasks:", self.deadline_concurrent_tasks)
         
+        # checking the farm for finished reviews (stored in config.json, not install.json)
+        poll_row = QHBoxLayout()
+        self.deadline_poll_enabled = QCheckBox("Check the farm")
+        self.deadline_poll_enabled.setChecked(bool(value(self.config, "deadline_poll_enabled")))
+        self.deadline_poll_seconds = QSpinBox()
+        self.deadline_poll_seconds.setRange(5, 3600)
+        self.deadline_poll_seconds.setSuffix(" s")
+        self.deadline_poll_seconds.setValue(int(value(self.config, "deadline_poll_seconds")))
+        self.deadline_poll_enabled.toggled.connect(self.deadline_poll_seconds.setEnabled)
+        self.deadline_poll_seconds.setEnabled(self.deadline_poll_enabled.isChecked())
+        poll_row.addWidget(self.deadline_poll_enabled)
+        poll_row.addWidget(QLabel("every"))
+        poll_row.addWidget(self.deadline_poll_seconds)
+        poll_row.addStretch()
+        self.deadline_form.addRow("Finished reviews:", poll_row)
+
         self.deadline_layout.addLayout(self.deadline_form)
         self.deadline_layout.addStretch()
         self.tabs.addTab(self.deadline_tab, "Deadline")
@@ -1385,6 +1401,8 @@ class PreferencesDialog(QDialog):
             "timeout_seconds": self.timeout_seconds.value(),
             "timeout_enabled": self.timeout_enabled.isChecked(),
             "rescan_after_conversions": self.rescan_after_conversions.isChecked(),
+            "deadline_poll_enabled": self.deadline_poll_enabled.isChecked(),
+            "deadline_poll_seconds": self.deadline_poll_seconds.value(),
             "age_source": self.age_source.currentText(),
             "label_allowed_chars": self.label_regex.text(),
             "item_info_align": self.item_info_align.currentText(),

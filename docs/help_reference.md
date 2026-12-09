@@ -178,7 +178,11 @@ Compiles all active rows and formats their settings (delimiters, columns) using 
 Exports CSV file, runs AYON Traypublisher, checks the publish results. Can also write the Ingest Log, generate Ingest Report, and change status of versions and tasks.
 
 ### 📥 Process Reviews on Deadline
-Gathers all files that require Review, and sends the processing to the farm.
+Sends the review conversions to the Deadline farm - of the selected items, or of all items when nothing is selected - one CommandLine job per item. The same button is in the **Conversion Queue** popup, where it sends the selected rows (all rows when none is selected).
+* Items already on the farm, review movies and mp4s that are their own review are skipped.
+* Submitting runs in the background with a progress bar (*Submitted 3 / 12*); **Cancel** stops after the current job. The window keeps working meanwhile. Each job's Deadline job ID is kept (Conversion Queue > Details).
+* While items are on the farm, the Conversion Queue button is orange (*N on Deadline*) and their rows say *On Deadline*.
+* **The farm is checked by itself** (Preferences > Deadline > Finished reviews, every 30 s by default): a review file that exists and has stopped growing turns the item **Done** - the review shows up, the views refresh; a job Deadline reports as Failed turns it **Failed**, and so does a job Deadline finished without writing the file. When the last one is back the folder is rescanned (Rescan after conversions). The check also resumes when a project with items on the farm is opened.
 
 ---
 
@@ -350,6 +354,7 @@ Where they are stored: the two API keys (AYON, FTRACK) only in `secrets.json` ne
 
 ### 🏷️ Deadline Tab
 Values used for processing Reviews on the farm.
+* **Finished reviews: Check the farm every N s** (on, 30 s): how often the app looks for reviews made on the farm (the review file, and the jobs Deadline reports as Failed / Completed for your user).
 
 ---
 

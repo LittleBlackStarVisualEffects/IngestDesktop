@@ -58,8 +58,11 @@ def queue_state(items, running=False, paused=False):
     failed = sum(1 for it in items if it.review_status == "failed"
                  or (getattr(it, "thumbnail_log", None) or {}).get("ok") is False)
     waiting = sum(1 for it in items if it.review_status == "waiting")
+    on_farm = sum(1 for it in items if it.review_status == "submitted")
     if failed:
         return "failed", f"Conversion Queue: {failed} failed"
+    if on_farm:
+        return "processing", f"Conversion Queue: {on_farm} on Deadline"
     if waiting:
         return "needed", f"Conversion Queue: {waiting} waiting"
     if items:
@@ -78,6 +81,8 @@ class ConversionMixin:
         paused = bool(self._review_worker is not None and getattr(self._review_worker, "_is_paused", False))
         items = list(getattr(self.model, "all_items", self.model.items) or [])
         state, text = queue_state(items, running, paused)
+        if any(it.review_status == "submitted" for it in items):
+            self.ensure_farm_poll()  # items on the farm (also after loading a project)
         btn.setText(text)
         btn.setProperty("queueState", state)
         color = QUEUE_COLORS.get(state)
@@ -211,6 +216,7 @@ class ConversionMixin:
             self._queue_dialog.convertThumbsRequested.connect(lambda: self.start_conversions(self.model.items, force=False))
             self._queue_dialog.forceConvertThumbsRequested.connect(lambda: self.start_conversions(self.model.items, force=True))
             self._queue_dialog.convertAgainRequested.connect(self.convert_again)
+            self._queue_dialog.deadlineRequested.connect(self.perform_publish_deadline)
             self._queue_dialog.revealRequested.connect(lambda paths: self._reveal_paths(paths))
             
         selected_items = self.get_selected_items()
@@ -277,72 +283,72 @@ class ConversionMixin:
         self.model.update_item(item)
         self._refresh_tables()
 
-    def perform_publish_deadline(self):
-        # Stop all playback before sending items to deadline
+    def perform_publish_deadline(self, items=None):
+        """Process Reviews on Deadline (main window and Conversion Queue): one CommandLine
+        job per item, submitted on a worker thread with a progress bar; the farm is then
+        checked periodically (see _poll_farm). items: what to send (the Queue's selection);
+        None = the selected items, or all items when nothing is selected."""
         if hasattr(self, "thumb_area") and hasattr(self.thumb_area, "video_player"):
             try:
                 self.thumb_area.video_player.clear_video()
             except Exception:
                 pass
+        if not isinstance(items, (list, tuple)):
+            items = None   # the main window's button passes its "checked" flag
+        if getattr(self, "_deadline_worker", None) is not None and self._deadline_worker.isRunning():
+            show_info(self, "Deadline", "A Deadline submission is already running.", self.config)
+            return
 
-        # 1. Detect deadlinecommand
-        import os
-        import shutil
-        import subprocess
-        
         from logic import deadline as dl
         deadline_bin = dl.find_deadlinecommand()
-
         if not deadline_bin:
             self.log_message("Error: deadlinecommand executable not found. Make sure DEADLINE_PATH environment variable is set.", "error")
             QMessageBox.critical(self, "Deadline Error", "deadlinecommand.exe not found! Please check your DEADLINE_PATH environment variable.")
             return
 
-        # 2. Gather selected items
-        selected_items = []
-        selected_thumbs = self.thumb_area.scene.selectedItems()
-        if selected_thumbs:
-            selected_items = [thumb.data for thumb in selected_thumbs]
-        else:
-            selection_model = self.spreadsheet.table.selectionModel()
-            selected_items = self._items_for_table_rows(selection_model.selectedRows())
-
         from logic.paths import is_self_review
 
         def requires_review(item):
-            if is_self_review(item):
-                return False  # an mp4 needs no mp4 made from it
+            if is_self_review(item) or getattr(item, "is_review", False):
+                return False  # an mp4 needs no mp4 made from it; a review movie is one already
+            if item.review_status == "submitted":
+                return False  # already on the farm
             p_data = item.preset_data or {}
             return item.review_status == "waiting" or p_data.get("Convert Review", True)
 
-        # 3. Filter review items based on selection
-        if selected_items:
-            review_items = [item for item in selected_items if requires_review(item)]
-            if not review_items:
-                show_info(self, "Deadline", "None of the selected items require review conversion.", self.config)
-                return
+        if items is None:
+            selected = []
+            selected_thumbs = self.thumb_area.scene.selectedItems()
+            if selected_thumbs:
+                selected = [thumb.data for thumb in selected_thumbs]
+            else:
+                selected = self._items_for_table_rows(self.spreadsheet.table.selectionModel().selectedRows())
+            items, scope = (selected, "selected") if selected else (list(self.model.items), "all")
         else:
-            review_items = [item for item in self.model.items if requires_review(item)]
-            if not review_items:
-                show_info(self, "Deadline", "No items in the project require review conversion.", self.config)
-                return
+            scope = "selected" if items else "all"
+            items = list(items) or list(self.model.items)
+        review_items = [it for it in items if requires_review(it)]
+        on_farm = sum(1 for it in items if it.review_status == "submitted")
+        if not review_items:
+            msg = ("None of the selected items require review conversion." if scope == "selected"
+                   else "No items in the project require review conversion.")
+            if on_farm:
+                msg += f" ({on_farm} already on Deadline.)"
+            show_info(self, "Deadline", msg, self.config)
+            return
 
-        # 4. Confirm with the user before submitting
         reply = QMessageBox.question(
-            self,
-            "Submit to Deadline",
-            f"Are you sure you want to submit {len(review_items)} review conversion(s) to Deadline?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes
-        )
+            self, "Submit to Deadline",
+            f"Are you sure you want to submit {len(review_items)} review conversion(s) to Deadline?"
+            + (f"\n({on_farm} item(s) already on Deadline are skipped.)" if on_farm else ""),
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
         if reply == QMessageBox.No:
             return
 
-        success_count = 0
-        fail_count = 0
-        
-        self.log_message(f"Starting Deadline submission for {len(review_items)} jobs...", "info")
-        
+        # Prepare every job here (tokens need the model); submitting runs on a thread
+        from logic.item_context import review_cmd_template
+        jobs, prep_failed = [], 0
+        name_template = self.secrets.get("deadline_job_name", "Encoding {label} Review for {ayon_path}/{ayon_task_name}")
         for item in review_items:
             p_data = item.preset_data or {}
             cmd_template = p_data.get("Convert Review Command", "")
@@ -351,89 +357,223 @@ class ConversionMixin:
                 item.review_status = "failed"
                 conversion_log.record(item, "deadline", False, reason=(
                     f"The preset '{getattr(item, 'preset_name', '') or '?'}' has no Review Cmd - nothing to send to Deadline."))
-                self.model.layoutChanged.emit()
-                fail_count += 1
+                prep_failed += 1
                 continue
-                
-            # Expand tokens, then backslashes in the paths only (logic/deadline.py)
-            from logic.item_context import review_cmd_template
             cmd = dl.windows_paths(self.model.expand_tokens(review_cmd_template(
                 cmd_template, p_data, self.config.get("thumb_format", ".jpg")), item))
             target_path = dl.windows_paths(self.model.expand_tokens("{review_target_path}", item))
-
             if not cmd or not target_path:
                 self.log_message(f"Skipping {item.label}: Failed to evaluate tokens in command or review path.", "warning")
                 item.review_status = "failed"
                 conversion_log.record(item, "deadline", False, command=cmd or cmd_template, target=target_path or "",
                                       reason="The Review Cmd or the review path came out empty after filling in the tokens.")
-                self.model.layoutChanged.emit()
-                fail_count += 1
+                prep_failed += 1
                 continue
-
-            # Ensure output directory exists
-            os.makedirs(os.path.dirname(target_path), exist_ok=True)
-
-            executable, arguments = dl.split_command(cmd)
-
-            # Job name: any token works (Preferences > Deadline > Job Name)
-            name_template = self.secrets.get("deadline_job_name", "Encoding {label} Review for {ayon_path}/{ayon_task_name}")
-            job_name = self.model.expand_tokens(name_template, item) or (item.label or "IngestDesktop review")
-
-            job_info_content = dl.job_info(job_name, self.secrets)
-            plugin_info_content = dl.plugin_info(executable, arguments)
-
             try:
-                # Write files
-                job_file = tempfile.NamedTemporaryFile(mode="w", suffix="_job.txt", delete=False, encoding="utf-8")
-                job_file.write("\n".join(job_info_content))
-                job_file.close()
-                
-                plugin_file = tempfile.NamedTemporaryFile(mode="w", suffix="_plugin.txt", delete=False, encoding="utf-8")
-                plugin_file.write("\n".join(plugin_info_content))
-                plugin_file.close()
+                os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            except OSError as e:
+                self.log_message(f"Cannot create the review folder for {item.label}: {e}", "warning")
+            executable, arguments = dl.split_command(cmd)
+            job_name = self.model.expand_tokens(name_template, item) or (item.label or "IngestDesktop review")
+            jobs.append({"item": item, "cmd": cmd, "target": target_path, "name": job_name,
+                         "job_lines": dl.job_info(job_name, self.secrets),
+                         "plugin_lines": dl.plugin_info(executable, arguments)})
+        self.model.layoutChanged.emit()
+        if not jobs:
+            self._deadline_summary(0, prep_failed, canceled=False)
+            return
 
-                creationflags = 0
-                if os.name == 'nt':
-                    creationflags = 0x08000000 # CREATE_NO_WINDOW
-                
-                self.log_message(f"Submitting Deadline job for {item.label}...", "info")
-                process = subprocess.Popen([deadline_bin, job_file.name, plugin_file.name],
-                                           stdout=subprocess.PIPE,
-                                           stderr=subprocess.PIPE,
-                                           text=True,
-                                           creationflags=creationflags)
-                stdout, stderr = process.communicate()
-                
-                # Cleanup temp files
-                try:
-                    os.remove(job_file.name)
-                    os.remove(plugin_file.name)
-                except Exception:
-                    pass
-                
-                if process.returncode == 0:
-                    self.log_message(f"Successfully submitted Deadline job for {item.label}: {stdout.strip()}", "success")
-                    item.review_status = "submitted"
-                    conversion_log.record(item, "deadline", True, command=cmd, returncode=0, output=stdout,
-                                          target=target_path, reason=f"Submitted to Deadline: {job_name}")
-                    success_count += 1
-                else:
-                    err_msg = stderr or stdout or "Unknown error"
-                    self.log_message(f"Failed to submit Deadline job for {item.label}: {err_msg.strip()}", "error")
-                    item.review_status = "failed"
-                    conversion_log.record(item, "deadline", False, command=cmd, returncode=process.returncode,
-                                          output=err_msg, target=target_path,
-                                          reason="Deadline did not accept the job (see the output below).")
-                    fail_count += 1
-            except Exception as e:
-                self.log_message(f"Exception while submitting Deadline job for {item.label}: {e}", "error")
-                item.review_status = "failed"
-                conversion_log.record(item, "deadline", False, command=cmd, target=target_path,
-                                      reason=f"Could not submit to Deadline: {e}")
-                fail_count += 1
-            
-            self.model.layoutChanged.emit()
+        from gui.window.deadline_farm import DeadlineSubmitWorker
+        from PySide6.QtWidgets import QProgressDialog
+        self.log_message(f"Starting Deadline submission for {len(jobs)} jobs...", "info")
+        prog = QProgressDialog(f"Submitting {len(jobs)} review job(s) to Deadline...", "Cancel", 0, len(jobs), self)
+        prog.setWindowTitle("Deadline")
+        prog.setWindowModality(Qt.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setAutoClose(False)
+        prog.setAutoReset(False)
+        prog.setValue(0)
+        self._deadline_progress = prog
+        worker = DeadlineSubmitWorker(deadline_bin, jobs, self)
+        worker._prep_failed = prep_failed
+        self._deadline_worker = worker
+        prog.canceled.connect(worker.cancel)
+        worker.progress.connect(self._on_deadline_progress)
+        worker.submitted.connect(self._on_deadline_submitted)
+        worker.failed.connect(self._on_deadline_failed)
+        worker.finished.connect(self._on_deadline_finished)
+        worker.start()
+        prog.show()
 
-        summary_msg = f"Deadline Submission Finished. Success: {success_count}, Failed: {fail_count}."
-        self.log_message(summary_msg, "success" if fail_count == 0 else "warning")
+    # -- Deadline submission: progress and results (main thread) --------------------------
+    def _on_deadline_progress(self, done, total, label):
+        text = f"Submitted {done} / {total} job(s) to Deadline"
+        if label:
+            text += f"\nNow: {label}"
+        prog = getattr(self, "_deadline_progress", None)
+        if prog is not None:
+            prog.setMaximum(total)
+            prog.setValue(done)
+            prog.setLabelText(text)
+        self.statusBar().showMessage(text.replace("\n", " - "))
+        if self._queue_dialog:
+            self._queue_dialog.set_queue_status(f"Deadline: submitted {done}/{total}")
+
+    def _on_deadline_submitted(self, job, job_id, output):
+        import time as _time
+        item = job["item"]
+        item.review_status = "submitted"
+        item.deadline_job_id = job_id
+        item.deadline_target = job["target"]
+        item.deadline_submitted_at = _time.time()
+        item._farm_size = None
+        self.log_message(f"Submitted {item.label} to Deadline" + (f" (job {job_id})." if job_id else "."), "success")
+        conversion_log.record(item, "deadline", True, command=job["cmd"], returncode=0, output=output,
+                              target=job["target"],
+                              reason=f"Submitted to Deadline: {job['name']}" + (f" (job {job_id})" if job_id else ""))
+        self.model.update_item(item)
+        self._refresh_tables()
+        self.refresh_queue_button()
+
+    def _on_deadline_failed(self, job, output):
+        item = job["item"]
+        item.review_status = "failed"
+        self.log_message(f"Failed to submit Deadline job for {item.label}: {(output or '').strip()[-400:]}", "error")
+        conversion_log.record(item, "deadline", False, command=job["cmd"], output=output, target=job["target"],
+                              reason="Deadline did not accept the job (see the output below).")
+        self.model.update_item(item)
+        self._refresh_tables()
+        self.refresh_queue_button()
+
+    def _on_deadline_finished(self):
+        worker = self._deadline_worker
+        prog = getattr(self, "_deadline_progress", None)
+        if prog is not None:
+            prog.close()
+            prog.deleteLater()
+            self._deadline_progress = None
+        ok = worker.ok_count if worker else 0
+        fail = (worker.fail_count if worker else 0) + (getattr(worker, "_prep_failed", 0) or 0)
+        canceled = bool(worker and worker.canceled)
+        self._deadline_worker = None
+        self._deadline_summary(ok, fail, canceled)
+        self.ensure_farm_poll()
+
+    def _deadline_summary(self, ok, fail, canceled):
+        summary_msg = f"Deadline Submission Finished. Success: {ok}, Failed: {fail}."
+        if canceled:
+            summary_msg += " Canceled - the remaining jobs were not submitted."
+        if ok:
+            summary_msg += " The farm is checked every few seconds; finished reviews show up by themselves."
+        self.log_message(summary_msg, "success" if fail == 0 and not canceled else "warning")
+        if self._queue_dialog:
+            self._queue_dialog.set_queue_status(f"Deadline: {ok} submitted, {fail} failed")
+        self.refresh_queue_button()
         show_info(self, "Deadline Submission Summary", summary_msg, self.config)
+
+    # -- Farm check: are the submitted reviews done? -----------------------------------
+    def _farm_items(self):
+        return [it for it in (getattr(self.model, "all_items", self.model.items) or [])
+                if it.review_status == "submitted"]
+
+    def ensure_farm_poll(self):
+        """Start the periodic farm check while items are on Deadline (also after loading a
+        project that has some). Preferences > Deadline: Check the farm / every N seconds."""
+        from logic.settings import value
+        timer = getattr(self, "_farm_timer", None)
+        pending = self._farm_items()
+        if not pending or not value(self.config, "deadline_poll_enabled"):
+            if timer is not None and timer.isActive():
+                timer.stop()
+            return
+        if timer is None:
+            timer = QTimer(self)
+            timer.timeout.connect(self._poll_farm)
+            self._farm_timer = timer
+            self._farm_finished = 0
+        timer.setInterval(max(5, int(value(self.config, "deadline_poll_seconds") or 30)) * 1000)
+        if not timer.isActive():
+            timer.start()
+
+    def _poll_farm(self):
+        """One farm check: review files that exist and stopped growing are Done; jobs Deadline
+        reports Failed are Failed; Completed jobs whose file is missing are Failed too."""
+        from logic import deadline as dl
+        pending = self._farm_items()
+        if not pending:
+            self._farm_all_done()
+            return
+        failed_ids = getattr(self, "_farm_failed_ids", None) or set()
+        completed_ids = getattr(self, "_farm_completed_ids", None) or set()
+        changed = False
+        for it in pending:
+            target = getattr(it, "deadline_target", "") or self.model.expand_tokens("{review_target_path}", it)
+            state, size = dl.farm_state(target, getattr(it, "_farm_size", None))
+            it._farm_size = size
+            jid = getattr(it, "deadline_job_id", "") or ""
+            if state == "done":
+                it.review_file_path = target.replace("\\", "/")
+                it.review_status = "done"
+                conversion_log.record(it, "deadline", True, target=target,
+                                      reason="Review rendered on Deadline" + (f" (job {jid})" if jid else ""))
+                self._farm_finished = getattr(self, "_farm_finished", 0) + 1
+                self.log_message(f"Deadline review ready: {it.label}", "success")
+            elif jid and jid in failed_ids:
+                it.review_status = "failed"
+                conversion_log.record(it, "deadline", False, target=target,
+                                      reason=f"The Deadline job {jid} failed - see the Deadline Monitor for its log.")
+                self.log_message(f"Deadline job failed: {it.label} (job {jid})", "error")
+            elif jid and jid in completed_ids and state == "missing":
+                it._farm_missing = getattr(it, "_farm_missing", 0) + 1
+                if it._farm_missing >= 2:   # the file may still be arriving on the share
+                    it.review_status = "failed"
+                    conversion_log.record(it, "deadline", False, target=target,
+                                          reason=f"Deadline finished job {jid}, but the review file is not there.")
+                    self.log_message(f"Deadline job {jid} finished without a review file: {it.label}", "error")
+            else:
+                continue
+            changed = True
+            self.model.update_item(it)
+        if changed:
+            self._refresh_tables()
+            self.refresh_queue_button()
+            if hasattr(self, "thumb_area"):
+                self.thumb_area.scene.update()
+        if not self._farm_items():
+            self._farm_all_done()
+            return
+        self._ask_farm_status(dl)
+
+    def _ask_farm_status(self, dl):
+        """Ask Deadline (on a thread) which jobs failed / completed; the next check uses it."""
+        thread = getattr(self, "_farm_status_thread", None)
+        if thread is not None and thread.isRunning():
+            return
+        if not any(getattr(it, "deadline_job_id", "") for it in self._farm_items()):
+            return
+        deadline_bin = dl.find_deadlinecommand()
+        if not deadline_bin:
+            return
+        from gui.window.deadline_farm import FarmStatusThread
+        thread = FarmStatusThread(deadline_bin, self)
+        thread.result.connect(self._on_farm_status)
+        self._farm_status_thread = thread
+        thread.start()
+
+    def _on_farm_status(self, failed, completed):
+        self._farm_failed_ids = failed or set()
+        self._farm_completed_ids = completed or set()
+
+    def _farm_all_done(self):
+        timer = getattr(self, "_farm_timer", None)
+        if timer is not None:
+            timer.stop()
+        finished = getattr(self, "_farm_finished", 0)
+        self._farm_finished = 0
+        if finished:
+            self.log_message(f"Deadline: all submitted reviews are back ({finished} made).", "success")
+            if self._queue_dialog:
+                self._queue_dialog.set_queue_status("Deadline: all reviews are back")
+            if self.config.get("rescan_after_conversions", True) and not (
+                    hasattr(self, "scanner") and self.scanner.isRunning()):
+                QTimer.singleShot(0, self.rescan_current)

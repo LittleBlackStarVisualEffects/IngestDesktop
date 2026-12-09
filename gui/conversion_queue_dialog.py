@@ -189,7 +189,9 @@ class QueueModel(QAbstractTableModel):
         if key == "waiting":
             return "Waiting for its turn."
         if key == "submitted":
-            return conversion_log.summary(entry) if entry else "Sent to Deadline."
+            jid = getattr(item, "deadline_job_id", "") or ""
+            return ("On the farm" + (f" - Deadline job {jid}" if jid else "")
+                    + ". Checked every few seconds; Done when the review file is written.")
         if key == "done":
             return conversion_log.summary(entry) if entry else "Review exists."
         return ""
@@ -252,6 +254,7 @@ class ConversionQueueDialog(QDialog):
     forceConvertThumbsRequested = Signal()
     convertAgainRequested = Signal(list)   # items
     revealRequested = Signal(list)         # paths
+    deadlineRequested = Signal(list)       # items (the selected rows; [] = all)
 
     def __init__(self, main_model, parent=None):
         super().__init__(parent)
@@ -330,6 +333,12 @@ class ConversionQueueDialog(QDialog):
         self.btn_force_convert_thumbs.setMinimumHeight(36)
         self.btn_force_convert_thumbs.setToolTip("Make all thumbnails again, overwriting existing ones.")
         self.btn_force_convert_thumbs.clicked.connect(self.forceConvertThumbsRequested.emit)
+        self.btn_deadline = QPushButton("Process Reviews on Deadline")
+        self.btn_deadline.setMinimumHeight(36)
+        self.btn_deadline.setToolTip("Send the reviews of the selected rows (all rows when none is selected) "
+                                     "to the Deadline farm. The farm is then checked every few seconds and "
+                                     "finished reviews show up by themselves.")
+        self.btn_deadline.clicked.connect(lambda: self.deadlineRequested.emit(self.selected_queue_items()))
         self.btn_check_existing = QPushButton("Check existing")
         self.btn_check_existing.setMinimumHeight(36)
         self.btn_check_existing.setToolTip("Mark items whose review file already exists on disk as Done "
@@ -348,6 +357,8 @@ class ConversionQueueDialog(QDialog):
         self.controls.addSpacing(10)
         self.controls.addWidget(self.btn_convert_thumbs)
         self.controls.addWidget(self.btn_force_convert_thumbs)
+        self.controls.addSpacing(10)
+        self.controls.addWidget(self.btn_deadline)
         self.controls.addSpacing(10)
         self.controls.addWidget(self.btn_check_existing)
         self.controls.addStretch()
