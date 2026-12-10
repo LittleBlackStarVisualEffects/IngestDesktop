@@ -245,7 +245,7 @@ def set_item_column_value(item, col_name, val):
     else:
         item.metadata[col_clean] = val
 
-def pair_group_reviews(group_items, config=None):
+def pair_group_reviews(group_items, config=None, source_folder=None):
     """
     Pair non-video items in a group with video items in the same group based on matching group keys.
     This replaces hardcoded file name filtering (e.g. _review) with dynamic grouping rules.
@@ -360,16 +360,11 @@ def pair_group_reviews(group_items, config=None):
                 if p_data.get("Convert Review", True):
                     source_file = (getattr(nv, "file_path", "") or "").replace("\\", "/")
                     if source_file:
-                        base_dir = os.path.dirname(source_file)
-                        r_path = p_data.get("Review Path", "_reviews")
-                        r_suf = p_data.get("Review Suffix", "_review")
-                        r_fmt = p_data.get("Review Format", ".mp4")
-                        filename = os.path.basename(source_file)
-                        name_no_ext, _ = os.path.splitext(filename)
-                        if getattr(nv, "is_sequence", False):
-                            from logic.image_model import strip_sequence_counter
-                            name_no_ext = strip_sequence_counter(name_no_ext)
-                        exp_path = os.path.join(base_dir, r_path, f"{name_no_ext}{r_suf}{r_fmt}").replace("\\", "/")
+                        # where the preset puts its review (Review Location: Same as File /
+                        # Relative to Source Folder / Custom), as the converter writes it
+                        from logic.paths import review_path
+                        exp_path = review_path(source_file, getattr(nv, "is_sequence", False),
+                                               source_folder or (config or {}).get("last_source_folder"), p_data)
                         if os.path.exists(exp_path) and os.path.getsize(exp_path) > 0:
                             nv.review_file_path = exp_path
                             nv.review_status = "done"
@@ -449,7 +444,7 @@ def apply_grouping(items, config, context=None):
         if g_def:
             apply_group_inheritance(g_items, g_def)
             apply_thumbnail_source_inheritance(g_items, g_def)
-        pair_group_reviews(g_items, config)
+        pair_group_reviews(g_items, config, getattr(context, "source_folder", None))
         flag_reviews(g_items, rev_exts, g_repres, unpaired)  # pairing may have changed it
 
     # error / warning checks of the presets (logic/checks.py); after the inheritance,

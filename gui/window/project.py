@@ -127,6 +127,10 @@ class ProjectMixin:
                 "ayon_path": item.ayon_path,
                 "ayon_assigned_by": getattr(item, "ayon_assigned_by", ""),
                 "ayon_task_name": item.ayon_task_name,
+                "ayon_task_type": getattr(item, "ayon_task_type", ""),
+                "ayon_task_assignee": getattr(item, "ayon_task_assignee", ""),
+                "review_status": getattr(item, "review_status", ""),
+                "review_file_path": getattr(item, "review_file_path", ""),
                 "conversion_thumb_path": item.conversion_thumb_path,
                 "is_sequence": item.is_sequence,
                 "frame_start": item.frame_start,
@@ -451,6 +455,11 @@ class ProjectMixin:
                 # older projects did not record it: keep their assignments as golden
                 item.ayon_assigned_by = it.get("ayon_assigned_by", "user" if item.ayon_path else "")
                 item.ayon_task_name = it.get("ayon_task_name", "")
+                item.ayon_task_type = it.get("ayon_task_type", "") or ""
+                item.ayon_task_assignee = it.get("ayon_task_assignee", "") or ""
+                if it.get("review_status"):
+                    item.review_status = it["review_status"]
+                item.review_file_path = it.get("review_file_path", "") or ""
                 item.position = tuple(it.get("position", (0, 0)))
                 item.size = it.get("size", 150)
                 item.is_custom_size = it.get("is_custom_size", False)
@@ -540,6 +549,7 @@ class ProjectMixin:
             self.top_bar.path_display.setText(source_folder)
             self.model.endResetModel()
             self.model.order_pairs()  # paired reviews right below their main file
+            self._refresh_loaded_items(source_folder)
             
             # Now restore backdrops and text notes
             from gui.thumbnail_area import TextNoteItem, BackdropItem
@@ -711,6 +721,42 @@ class ProjectMixin:
         except Exception as e:
             self.log_message(f"Failed to load project: {e}", "error")
             return False
+
+    def _refresh_loaded_items(self, source_folder):
+        """A loaded project / last session only stores the items' values, not what the
+        presets give them: match the presets again (preset, Convert Review, checks,
+        product type, representation...), find the reviews already made, then the
+        groups and the checks - as after a scan."""
+        from utils import expand_env_vars
+        from logic.paths import find_existing_review, is_self_review
+        try:
+            self._update_model_presets()  # presets, frames, review status, checks
+        except Exception as e:
+            self.log_message(f"Presets could not be matched again: {e}", "warning")
+            return
+        folder = expand_env_vars(source_folder or "")
+        for item in self.model.items:
+            preset = getattr(item, "preset_data", None) or {}
+            if not preset or not preset.get("Convert Review", True) or is_self_review(item):
+                continue
+            if item.review_file_path and os.path.exists(item.review_file_path):
+                if item.review_status in ("waiting", "do not convert", "", None):
+                    item.review_status = "done"
+                continue
+            try:
+                rev = find_existing_review(item.file_path, item.is_sequence, folder, preset)
+            except Exception:
+                rev = None
+            if rev:
+                item.review_file_path, item.review_status = rev, "done"
+            elif item.review_status == "done":
+                item.review_file_path, item.review_status = "", "waiting"   # the review is gone
+        try:
+            self._update_grouping_and_inheritance()
+        except Exception as e:
+            self.log_message(f"Groups could not be worked out again: {e}", "warning")
+        self.refresh_checks(log=False)
+        self.model.layoutChanged.emit()
 
     def _add_to_recent(self, path):
         recent = self.config.get("recent_folders", [])

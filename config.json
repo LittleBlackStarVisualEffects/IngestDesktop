@@ -417,7 +417,7 @@
                 "always_or_convert_repres": "mp4",
                 "optional_repres": "",
                 "inheritance_repre_priority": "",
-                "review_repre": "",
+                "review_repre": "mp4",
                 "thumb_source_repre": "",
                 "inherit_columns": "",
                 "no_publish_on_always_errors": true,

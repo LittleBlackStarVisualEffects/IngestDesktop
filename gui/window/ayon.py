@@ -1075,6 +1075,55 @@ class AyonMixin:
         self._apply_ayon_attribs(item, folder_path, t_name)
         return True
 
+    def reveal_in_web(self, where, entity_type, entity_id, data=None):
+        """Open the entity in the default browser: ftrack, AYON Overview or AYON Products.
+        Whether the user is logged in there is not checked."""
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from logic import web_links
+        from logic import credentials as cred
+        project = self.ayon_panel.combo_project.currentText()
+        try:
+            creds = cred.resolve(self.secrets)
+        except Exception:
+            creds = {}
+        if where == "ftrack":
+            f_id = web_links.ftrack_id(data or {})
+            f_type = "assetversion" if (f_id and entity_type == "version") else "task"
+            if not f_id and entity_type == "version":
+                self.log_message("This version has no ftrack id in AYON; opening its task in ftrack.", "info")
+                f_id = web_links.ftrack_id(self._task_entity(data) or {})
+            url = web_links.ftrack_url(creds.get("ftrack_url", ""), f_id, f_type)
+            if not url:
+                why = "no ftrack server is set (Preferences > Secrets)" if f_id else \
+                    "it has no ftrack id in AYON (not synced from ftrack?)"
+                self.log_message(f"Cannot reveal in ftrack: {why}.", "warning")
+                return None
+        else:
+            server = creds.get("ayon_url") or getattr(self.ayon, "server_url", "") or ""
+            url = web_links.ayon_url(server, project, where, entity_type, entity_id)
+            if not url:
+                self.log_message("Cannot reveal in AYON: no AYON server or project.", "warning")
+                return None
+        self.log_message(f"Opening {url}", "info")
+        QDesktopServices.openUrl(QUrl(url))
+        return url
+
+    def _task_entity(self, data):
+        """The panel's task dict of a product / version (by its task id)."""
+        t_id = str((data or {}).get("task_id") or "")
+        if not t_id:
+            return None
+        for root in getattr(self.ayon_panel, "root_folders", []) or []:
+            stack = [root]
+            while stack:
+                f = stack.pop()
+                for t in f.get("tasks") or []:
+                    if str(t.get("id")) == t_id:
+                        return t
+                stack.extend(f.get("children") or [])
+        return None
+
     def _apply_ayon_attribs(self, item, folder_path, task_name):
         """The attributes of the AYON folder and task (frameStart, fps, resolution...)
         become key & value pairs of the item: ayon_folder_<name>, ayon_task_<name>."""

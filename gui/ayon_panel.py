@@ -242,6 +242,7 @@ class AyonPanel(QWidget):
     get_product_repre_requested = Signal(dict) # product dict
     get_repre_repre_requested = Signal(dict) # repre dict
     # Adding folders / tasks and entity templates (gui/window/entities.py)
+    reveal_web_requested = Signal(str, str, str, object)  # where (ftrack / overview / products), type, id, entity
     add_folders_requested = Signal(str)        # parent folder path ("" = project root)
     add_tasks_requested = Signal(str)          # folder path
     apply_template_requested = Signal(str)     # folder path ("" = project root)
@@ -958,6 +959,7 @@ class AyonPanel(QWidget):
                 self.version_status_change_requested.emit(pr, vid, dt, vs, tid or "", tn or "", r)
             )
             menu.addAction(status_action)
+            self._add_reveal_actions(menu, "version", dict(p, id=version_id), overview=False)
             menu.exec(self.product_view.viewport().mapToGlobal(pos))
 
     def update_version_status_in_product_list(self, row, new_status):
@@ -1397,7 +1399,20 @@ class AyonPanel(QWidget):
             menu.addAction("Create Entity Template from Folder...",
                            lambda p=f_path: self.create_template_requested.emit(self.folder_by_path(p) or data))
 
+        self._add_reveal_actions(menu, "task" if "folderId" in data else "folder", data)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _add_reveal_actions(self, menu, entity_type, data, overview=True):
+        """Reveal in ftrack / AYON Overview / AYON Products (the default browser)."""
+        menu.addSeparator()
+        e_id = str(data.get("id") or "")
+        menu.addAction("Reveal in Ftrack",
+                       lambda: self.reveal_web_requested.emit("ftrack", entity_type, e_id, data))
+        if overview:
+            menu.addAction("Reveal in AYON Overview",
+                           lambda: self.reveal_web_requested.emit("overview", entity_type, e_id, data))
+        menu.addAction("Reveal in AYON Products",
+                       lambda: self.reveal_web_requested.emit("products", entity_type, e_id, data))
 
     def update_task_status_in_tree(self, task_id, new_status):
         """Update the status column and user role data of a task in the tree view."""

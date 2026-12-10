@@ -164,6 +164,7 @@ class MainWindow(EntityMixin, PublishDeadlineMixin, ProjectMixin, SettingsMixin,
         
         # 2. Left Panel (AYON)
         self.ayon_panel = AyonPanel(self)
+        self.ayon_panel.reveal_web_requested.connect(self.reveal_in_web)
         self.ayon_panel.name_profiles_getter = lambda: self.ayon.get_product_name_profiles(
             self.ayon_panel.combo_project.currentText())
         self.ayon_panel.project_changed.connect(self._on_project_changed)
